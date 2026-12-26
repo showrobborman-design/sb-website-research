@@ -1331,7 +1331,7 @@ const server = http.createServer(async (req, res) => {
       let local = { version: '1.7.0' };
       try { local = JSON.parse(fs.readFileSync(path.join(HERE,'version.json'),'utf8')); } catch {}
       try {
-        const r = await fetch(local.update_url, { signal: AbortSignal.timeout(10000) });
+        const r = await fetch(local.update_url + (local.update_url.includes('?') ? '&' : '?') + 't=' + Date.now(), { signal: AbortSignal.timeout(10000) }); // cache-buster: raw CDN can hold a stale 404
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const remote = await r.json();
         const newer = String(remote.version||'') !== String(local.version||'') &&
