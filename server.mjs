@@ -322,7 +322,6 @@ function aiRelease() {
 // shown anywhere; this is requests/success/fail counted by this software
 // (AI Search, AI fill and Test) plus the last answer Google gave.
 const KEY_USAGE_FILE = path.join(HERE, 'key-usage.json');
-const UPDATE_PASSPHRASE = '49c97ee09cbed793a5970c46642917f34bb7f96ea58db207'; // decrypts the public update package only
 function normalizeKeys(apiKeys) {
   const arr = Array.isArray(apiKeys) ? apiKeys : [apiKeys];
   return [0,1,2,3,4].map(i => String(arr[i] || '').trim());
@@ -1325,12 +1324,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (u.pathname === '/api/check-update' && req.method === 'POST') {
-      // Update hosting (v1.7): the source repo is private, so an
-      // unauthenticated fetch from this PC cannot read it (that was the
-      // real cause of "Could not check for update" - not the internet).
-      // Only a tiny version file + an ENCRYPTED update ZIP live in a
-      // public updates repo; the source itself stays private and the
-      // ZIP cannot be read without the passphrase built into this app.
+      // Update hosting (v1.7): the GitHub repo is public (owner's
+      // decision), so this PC can fetch version.json + the update ZIP
+      // with no login/token. No key, data or license secret is ever
+      // committed to that repo (.gitignore covers them all).
       let local = { version: '1.7.0' };
       try { local = JSON.parse(fs.readFileSync(path.join(HERE,'version.json'),'utf8')); } catch {}
       try {
@@ -1355,14 +1352,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const r = await fetch(zipUrl, { signal: AbortSignal.timeout(120000) });
         if (!r.ok) throw new Error('Download failed HTTP ' + r.status);
-        let buf = Buffer.from(await r.arrayBuffer());
-        if (zipUrl.endsWith('.enc')) {
-          // AES-256-GCM package: [12-byte IV][16-byte tag][ciphertext]
-          const key = crypto.createHash('sha256').update(UPDATE_PASSPHRASE).digest();
-          const decipher = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
-          decipher.setAuthTag(buf.subarray(12, 28));
-          buf = Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]);
-        }
+        const buf = Buffer.from(await r.arrayBuffer());
         const stamp = new Date().toISOString().replace(/[:.]/g,'-');
         const backupDir = path.join(HERE, 'backup-' + stamp);
         fs.mkdirSync(backupDir, { recursive:true });

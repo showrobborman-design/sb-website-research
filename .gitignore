@@ -10,6 +10,7 @@ pdf-editor/projects/
 pdf-editor/__pycache__/
 backup-*/
 *.zip
+!SB-Website-Research.zip
 .update-tmp/
 .update.zip
 tmp/
