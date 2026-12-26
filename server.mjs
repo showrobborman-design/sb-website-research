@@ -1,4 +1,4 @@
-// SB Website Research v1.8 - local PC app (original code)
+// SB Website Research v1.9 - local PC app (original code)
 // Collects public business details from websites the user provides or finds
 // by niche + location. It does not create accounts or Pages and does not
 // auto-fill any external form.
@@ -13,10 +13,10 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const DATA_FILE = path.join(HERE, 'data.json');
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
-const APP_UA = 'SB-Website-Research/1.8 (local business research tool)';
-const APP_VERSION = '1.8.0';
+const APP_UA = 'SB-Website-Research/1.9 (local business research tool)';
+const APP_VERSION = '1.9.0';
 
-const FIELDS = ['businessName','legalName','email','phone','street','city','state','zip','country'];
+const FIELDS = ['businessName','legalName','email','phone','street','city','state','stateFullName','zip','country'];
 const GATE_FIELDS = ['businessName','legalName','email','phone','street','city','state','zip'];
 // Bangladesh has no US-style state/ZIP: district (city) is required, postal
 // code is kept when the page shows it but never blocks saving.
@@ -24,29 +24,46 @@ const GATE_FIELDS_BD = ['businessName','legalName','email','phone','street','cit
 function gateFieldsFor(country){ return country === 'Bangladesh' ? GATE_FIELDS_BD : GATE_FIELDS; }
 const BD_DISTRICTS = ['Bagerhat','Bandarban','Barguna','Barishal','Bhola','Bogura','Brahmanbaria','Chandpur','Chapainawabganj','Chattogram','Chuadanga','Cox\'s Bazar','Cumilla','Dhaka','Dinajpur','Faridpur','Feni','Gaibandha','Gazipur','Gopalganj','Habiganj','Jamalpur','Jashore','Jhalokati','Jhenaidah','Joypurhat','Khagrachari','Khulna','Kishoreganj','Kurigram','Kushtia','Lakshmipur','Lalmonirhat','Madaripur','Magura','Manikganj','Meherpur','Moulvibazar','Munshiganj','Mymensingh','Naogaon','Narail','Narayanganj','Narsingdi','Natore','Netrokona','Nilphamari','Noakhali','Pabna','Panchagarh','Patuakhali','Pirojpur','Rajbari','Rajshahi','Rangamati','Rangpur','Satkhira','Shariatpur','Sherpur','Sirajganj','Sunamganj','Sylhet','Tangail','Thakurgaon'];
 const FIELD_LABELS = { businessName:'Business Name', legalName:'Legal Name', email:'Email', phone:'Phone',
-  street:'Street Address', city:'City', state:'State / District', zip:'ZIP / Postal Code', country:'Country' };
+  street:'Street Address', city:'City', state:'State / District', stateFullName:'State Full Name', zip:'ZIP / Postal Code', country:'Country' };
 
+function stateFullNameFor(state, country) {
+  const st = String(state || '').trim();
+  if (!st) return '';
+  if (country === 'Bangladesh') return st; // district name is already full
+  return US_STATE_NAMES[st.toUpperCase()] || {PR:'Puerto Rico',GU:'Guam',VI:'U.S. Virgin Islands',AS:'American Samoa',MP:'Northern Mariana Islands'}[st.toUpperCase()] || st;
+}
+// Generic words are not a legal name ("Our Company" on a site is not a
+// registered name). A legal name needs a distinctive word of its own.
+function isGenericLegalName(name) {
+  const words = String(name || '').toLowerCase().replace(/[^a-z ]/g, ' ').split(' ').filter(Boolean);
+  const generic = new Set(['our','the','your','my','a','an','company','business','enterprise','enterprises','group','holdings','about','us','home','welcome','contact','team','store','shop','restaurant','services','service','solutions','llc','inc','corp','corporation','ltd','limited','co','copyright','all','rights','reserved']);
+  return !words.length || words.every(w => generic.has(w));
+}
 function loadData() {
-  try { const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); return { history: Array.isArray(d.history) ? d.history : [] }; }
+  try { const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    const history = Array.isArray(d.history) ? d.history : [];
+    for (const h of history) {
+      if (h.legalName && isGenericLegalName(h.legalName)) h.legalName = '';
+      if (!h.stateFullName) h.stateFullName = stateFullNameFor(h.state, h.country);
+    }
+    return { history }; }
   catch { return { history: [] }; }
 }
 function saveData(d) { fs.writeFileSync(DATA_FILE, JSON.stringify(d, null, 2)); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------------- Temp / cache auto-clean (v1.6) ----------------
-// Search/research and PDF editing leave temp files behind. They are deleted
+// Search/research leaves temp files behind. They are deleted
 // automatically so the software folder never grows heavy on this PC:
-//  - on every start: leftover update files, tmp folders, PDF project files
-//    older than 24 hours, old update backups (newest 2 kept), oversized logs
-//  - "Clean Now" in the sidebar: same, plus ALL PDF project temp files
-// NEVER touched: data.json, API Keys, the business list, saved Excel/PDF
+//  - on every start: leftover update files, tmp folders, old update
+//    backups (newest 2 kept), oversized logs
+//  - "Clean Now" in the sidebar: same cleanup on demand
+// NEVER touched: data.json, API Keys, the business list, saved Excel
 // files in Downloads, or anything outside the explicit temp targets below.
 const TEMP_DIRS = ['.update-tmp', 'tmp', 'temp', '.cache'].map(d => path.join(HERE, d));
-const PROJECTS_DIR = path.join(HERE, 'pdf-editor', 'projects');
 const MAX_LOG_BYTES = 1024 * 1024;        // logs are trimmed above 1 MB
 const KEEP_LOG_BYTES = 256 * 1024;        // ...keeping the last 256 KB
 const KEEP_BACKUPS = 2;                   // update backups kept
-const PROJECT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function pathSize(p) {
   try {
@@ -66,17 +83,9 @@ function oldBackups() {
       .slice(KEEP_BACKUPS);
   } catch { return []; }
 }
-function projectTempFiles(all) {
-  try {
-    return fs.readdirSync(PROJECTS_DIR)
-      .filter(n => n !== '.gitkeep')
-      .map(n => path.join(PROJECTS_DIR, n))
-      .filter(p => all || (Date.now() - fs.statSync(p).mtimeMs > PROJECT_MAX_AGE_MS));
-  } catch { return []; }
-}
 function logFiles() {
   const out = [];
-  for (const dir of [HERE, path.join(HERE, 'pdf-editor')]) {
+  for (const dir of [HERE]) {
     try {
       for (const n of fs.readdirSync(dir))
         if (/\.log(\..+)?$/.test(n)) out.push(path.join(dir, n));
@@ -86,9 +95,7 @@ function logFiles() {
 }
 function tempInfo() {
   let bytes = 0;
-  for (const p of [...TEMP_DIRS, path.join(HERE, '.update.zip'),
-                   path.join(HERE, 'pdf-editor', '__pycache__')]) bytes += pathSize(p);
-  for (const p of projectTempFiles(true)) bytes += pathSize(p);
+  for (const p of [...TEMP_DIRS, path.join(HERE, '.update.zip')]) bytes += pathSize(p);
   for (const b of oldBackups()) bytes += pathSize(b.p);
   for (const p of logFiles()) bytes += Math.max(0, pathSize(p) - KEEP_LOG_BYTES);
   return { tempBytes: bytes };
@@ -102,9 +109,6 @@ function cleanTemp(allProjects) {
   for (const p of TEMP_DIRS) if (fs.existsSync(p)) del(p);
   const zip = path.join(HERE, '.update.zip');
   if (fs.existsSync(zip)) del(zip);
-  const pyc = path.join(HERE, 'pdf-editor', '__pycache__');
-  if (fs.existsSync(pyc)) del(pyc);
-  for (const p of projectTempFiles(allProjects)) del(p);
   for (const b of oldBackups()) del(b.p);
   for (const p of logFiles()) {
     try {
@@ -206,7 +210,7 @@ function extractDetails(text, html) {
     const type = String(node['@type'] || '');
     if (!/Organization|LocalBusiness|Store|Restaurant|Corporation|Company|ProfessionalService|FoodEstablishment|Bakery|CafeOrCoffeeShop/i.test(type) && !node.address) continue;
     if (!r.businessName && node.name) r.businessName = String(node.name).trim();
-    if (!r.legalName && node.legalName) r.legalName = String(node.legalName).trim();
+    if (!r.legalName && node.legalName && !isGenericLegalName(node.legalName)) r.legalName = String(node.legalName).trim();
     if (!r.email && node.email) r.email = String(node.email).replace(/^mailto:/,'').trim();
     if (!r.phone && node.telephone) r.phone = String(node.telephone).trim();
     const a = Array.isArray(node.address) ? node.address[0] : node.address;
@@ -283,7 +287,7 @@ function extractDetails(text, html) {
         name = words.slice(-6).join(' ');
         if (/\d{4}|["“”]/.test(name)) continue;
       }
-      if (name.split(' ').length <= 8 && name.length >= 4) candidates.push(name);
+      if (name.split(' ').length <= 8 && name.length >= 4 && !isGenericLegalName(name)) candidates.push(name);
     }
     if (candidates.length) {
       const first = r.businessName.toLowerCase().split(' ')[0];
@@ -297,6 +301,8 @@ function extractDetails(text, html) {
   }
   if (!r.country && r.state && r.zip) r.country = 'United States';
   if (r.country === 'US' || r.country === 'USA') r.country = 'United States';
+  r.stateFullName = stateFullNameFor(r.state, r.country);
+  if (r.legalName && isGenericLegalName(r.legalName)) r.legalName = '';
   return r;
 }
 function mergeMissing(target, src) { for (const f of FIELDS) if (!target[f] && src[f]) target[f] = src[f]; }
@@ -305,7 +311,7 @@ function mergeMissing(target, src) { for (const f of FIELDS) if (!target[f] && s
 let aiInFlight = 0;
 const aiWaiters = [];
 async function aiSlot() {
-  if (aiInFlight < 3) { aiInFlight++; return; }
+  if (aiInFlight < 1) { aiInFlight++; return; } // one slot at a time (v1.9 quota)
   await new Promise(r => aiWaiters.push(r));
   aiInFlight++;
 }
@@ -436,10 +442,10 @@ function keyStatuses(apiKeys) {
   const d = loadKeyUsage();
   return keys.map((key, i) => {
     const slot = i + 1;
-    if (!key) return { slot, state: 'empty', label: 'Empty', counts: { requests:0, success:0, fail:0, limit:0 }, meter: meterFor('empty', {requests:0}, 0) };
+    if (!key) return { slot, state: 'empty', label: 'Empty', active: false, counts: { requests:0, success:0, fail:0, limit:0 }, meter: meterFor('empty', {requests:0}, 0) };
     const rec = d.slots[slot];
     if (!rec || rec.fp !== keyFingerprint(key) || !rec.last)
-      return { slot, state: 'not-tested', label: 'Not tested yet', counts: { requests:0, success:0, fail:0, limit:0 }, meter: meterFor('not-tested', {requests:0}, 0) };
+      return { slot, state: 'not-tested', label: 'Not tested yet', active: slot === activeAiSlot, counts: { requests:0, success:0, fail:0, limit:0 }, meter: meterFor('not-tested', {requests:0}, 0) };
     const counts = rec.days[todayKey()] || { requests:0, success:0, fail:0, limit:0 };
     const left = Math.max(0, (rec.last.cooldownUntil || 0) - Date.now());
     let state = rec.last.state, label;
@@ -447,7 +453,7 @@ function keyStatuses(apiKeys) {
     else if (state === 'limit') label = left > 0 ? 'Limit finished (HTTP 429) - cooldown ' + fmtWait(left) : 'Limit finished (HTTP 429) - you can try again now';
     else if (left > 0) { state = 'cooldown'; label = 'Cooldown ' + fmtWait(left) + ' - ' + rec.last.message; }
     else label = 'Error' + (rec.last.http ? ' (HTTP ' + rec.last.http + ')' : '') + ' - ' + rec.last.message;
-    return { slot, state, label, counts, model: rec.last.model || '', meter: meterFor(state, counts, left),
+    return { slot, state, label, counts, active: slot === activeAiSlot, model: rec.last.model || '', meter: meterFor(state, counts, left),
       lastAt: rec.last.at, cooldownUntil: rec.last.cooldownUntil || 0, http: rec.last.http || 0 };
   });
 }
@@ -467,11 +473,77 @@ async function aiFill(details, pageText, apiKeys, maxMissing = 99) {
     for (const f of missing) if (cachedFill[f]) details[f] = cachedFill[f];
     return { attempts, slotUsed: null, cached: true };
   }
+  if (process.env.SBWR_FILL_BATCH === '0') { // measurement toggle: old one-call-per-website path
+    await aiSlot();
+    try { const r = await aiFillInner(details, pageText, keys, missing, attempts);
+      if (r.slotUsed) cachePut('fill', fillCacheKey, Object.fromEntries(missing.map(f => [f, details[f] || ''])));
+      return r; }
+    finally { aiRelease(); }
+  }
+  // Batch gap-fill (v1.9): websites checked in parallel that need AI
+  // fill within a short window share ONE AI call (up to 10 websites),
+  // instead of one call each. The 120ms window does not slow the run -
+  // website checks keep going in parallel meanwhile.
+  return queueBatchFill({ details, pageText, keys, missing, attempts, fillCacheKey });
+}
+const pendingFills = [];
+let fillTimer = null;
+function queueBatchFill(item) {
+  return new Promise(resolve => {
+    item.resolve = resolve;
+    pendingFills.push(item);
+    if (pendingFills.length >= 10) flushBatchFill();
+    else if (!fillTimer) fillTimer = setTimeout(flushBatchFill, 120);
+  });
+}
+async function flushBatchFill() {
+  if (fillTimer) { clearTimeout(fillTimer); fillTimer = null; }
+  const group = pendingFills.splice(0, 10);
+  if (!group.length) return;
+  if (pendingFills.length) fillTimer = setTimeout(flushBatchFill, 50);
   await aiSlot();
-  try { const r = await aiFillInner(details, pageText, keys, missing, attempts);
-    if (r.slotUsed) cachePut('fill', fillCacheKey, Object.fromEntries(missing.map(f => [f, details[f] || ''])));
-    return r; }
-  finally { aiRelease(); }
+  try {
+    if (group.length === 1) {
+      const g = group[0];
+      const r = await aiFillInner(g.details, g.pageText, g.keys, g.missing, g.attempts);
+      if (r.slotUsed) cachePut('fill', g.fillCacheKey, Object.fromEntries(g.missing.map(f => [f, g.details[f] || ''])));
+      g.resolve(r);
+      return;
+    }
+    const keys = group[0].keys;
+    const prompt = 'From each website text below, extract ONLY the listed fields if they literally appear. ' +
+      'Return ONLY a JSON array, one object per website in the same order, with those keys, empty string when absent. Do not invent anything.\n\n' +
+      group.map((g, i) => `WEBSITE ${i + 1} fields: ${g.missing.join(', ')}\nTEXT:\n${g.pageText.slice(0, 6000)}`).join('\n\n---\n\n');
+    let done = null;
+    for (let slot = 0; slot < keys.length && !done; slot++) {
+      const key = keys[slot];
+      if (!key || cooldownLeftMs(slot + 1, key) > 0) continue;
+      const r = await callGemini(key, {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json' },
+      }, 'fill', 60000, slot + 1);
+      if (!r.ok) { for (const g of group) g.attempts.push({ slot: slot + 1, status: `HTTP ${r.status}` }); continue; }
+      try {
+        const txt = r.data?.candidates?.[0]?.content?.parts?.map(x => x.text).join('') || '[]';
+        const arr = JSON.parse(txt.match(/\[[\s\S]*\]/)?.[0] || '[]');
+        group.forEach((g, i) => {
+          const obj = arr[i] || {};
+          const low = g.pageText.toLowerCase();
+          for (const f of g.missing) {
+            const v = String(obj[f] || '').trim();
+            if (!v) continue;
+            const probes = v.toLowerCase().replace(/[^a-z0-9]/g,' ').split(' ').filter(w => w.length > 2);
+            if (probes.length && probes.every(w => low.includes(w)) && !(f === 'legalName' && isGenericLegalName(v))) g.details[f] = v;
+          }
+          g.attempts.push({ slot: slot + 1, status: 'ok-batch', model: r.model });
+          cachePut('fill', g.fillCacheKey, Object.fromEntries(g.missing.map(f => [f, g.details[f] || ''])));
+          g.resolve({ attempts: g.attempts, slotUsed: slot + 1, modelUsed: r.model, batchSize: group.length });
+        });
+        done = true;
+      } catch { /* unparseable: resolve empty below, no extra calls spent */ }
+    }
+    if (!done) for (const g of group) g.resolve({ attempts: g.attempts, slotUsed: null, batchSize: group.length });
+  } finally { aiRelease(); }
 }
 
 // ---------------- AI model fallback + discovery ----------------
@@ -560,20 +632,21 @@ function providerMessage(status, text, key) {
 // available to this key) and on 400 tool-unsupported errors. Other errors
 // (wrong key, limit, restriction) stop immediately - another model would
 // fail the same way. Returns {ok, status, data, model, message, tried}.
-const slotChains = new Map();
+// Quota pacing without slowing down (v1.9, owner's correction): website
+// checks stay parallel and fast, but AI calls run ONE at a time on ONE
+// slot - the next slot is touched only when the current one really hits
+// its limit. No artificial delay is added; quota is saved by removing
+// waste (batch gap-fill, search cache), not by slowing the work.
+let activeAiSlot = 0;
+let aiChain = Promise.resolve();
 async function callGemini(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0, force = false) {
-  // One call per slot at a time: parallel workers cannot all hit a slot
-  // before its limit/cooldown is recorded (that wasted quota).
-  if (slot) {
-    let release;
-    const prev = slotChains.get(slot) || Promise.resolve();
-    const cur = new Promise(r => release = r);
-    slotChains.set(slot, prev.then(() => cur));
-    await prev;
-    try { return await callGeminiInner(key, body, purpose, timeoutMs, slot, force); }
-    finally { release(); }
-  }
-  return callGeminiInner(key, body, purpose, timeoutMs, slot, force);
+  let release;
+  const prev = aiChain;
+  aiChain = new Promise(r => release = r);
+  await prev;
+  if (slot) activeAiSlot = slot;
+  try { return await callGeminiInner(key, body, purpose, timeoutMs, slot, force); }
+  finally { if (activeAiSlot === slot) activeAiSlot = 0; release(); }
 }
 async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0, force = false) {
   if (slot && !force && cooldownLeftMs(slot, key) > 0)
@@ -639,8 +712,8 @@ async function aiFillInner(details, pageText, keys, missing, attempts) {
       for (const f of missing) {
         const v = String(obj[f] || '').trim();
         if (!v) continue;
-        const probe = v.toLowerCase().replace(/[^a-z0-9@.]/g,' ').split(' ').filter(w => w.length > 2)[0];
-        if (probe && low.includes(probe)) details[f] = v;
+        const probes = v.toLowerCase().replace(/[^a-z0-9]/g,' ').split(' ').filter(w => w.length > 2);
+        if (probes.length && probes.every(w => low.includes(w)) && !(f === 'legalName' && isGenericLegalName(v))) details[f] = v;
       }
     } catch { /* unparseable AI reply: keep page-only details */ }
     attempts.push({ slot: slot + 1, status: 'ok', model: r.model });
@@ -709,6 +782,8 @@ async function researchSite(rawUrl, apiKeys, seed = {}) {
   if (seed.country && !details.country) details.country = seed.country === 'USA' ? 'United States' : seed.country;
   const ai = await aiFill(details, allText, apiKeys, seed.aiFillMaxMissing ?? 99);
   if (seed.country) details.country = seed.country === 'USA' ? 'United States' : seed.country;
+  if (details.legalName && isGenericLegalName(details.legalName)) details.legalName = '';
+  details.stateFullName = stateFullNameFor(details.state, details.country);
   const missing = FIELDS.filter(f => !details[f]);
   return {
     url: String(rawUrl).trim(), finalUrl: home.finalUrl, ok: true, ...details,
@@ -719,13 +794,14 @@ async function researchSite(rawUrl, apiKeys, seed = {}) {
   };
 }
 function domainKey(u) {
-  try { return new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u).hostname.replace(/^www\./,'').toLowerCase(); }
+  try { const x = new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u);
+    return x.hostname.replace(/^www\./,'').toLowerCase() + (x.port ? ':' + x.port : ''); }
   catch { return String(u).trim().toLowerCase(); }
 }
 function normalizeSiteKey(u) {
   try {
     const x = new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u);
-    return x.hostname.replace(/^www\./,'').toLowerCase() + x.pathname.replace(/\/$/,'');
+    return x.hostname.replace(/^www\./,'').toLowerCase() + (x.port ? ':' + x.port : '') + x.pathname.replace(/\/$/,'');
   } catch { return String(u).trim().toLowerCase(); }
 }
 
@@ -1019,11 +1095,18 @@ async function findWebSearch(niche, location, limit, onStage, country = 'USA', r
 // runs on the verified websites, exactly like every other source.
 async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, country = 'USA', excludeDomains = []) {
   const cacheKey = crypto.createHash('sha256')
-    .update([niche, location, country, limit].join('|').toLowerCase()).digest('hex').slice(0, 24);
-  const cached = excludeDomains.length ? null : cacheGet('search', cacheKey, 24 * 3600e3);
+    .update([niche, location, country].join('|').toLowerCase()).digest('hex').slice(0, 24);
+  const cached = cacheGet('search', cacheKey, 24 * 3600e3);
   if (cached && cached.length) {
-    onStage(`AI Search: using saved result for this exact search (24h cache) - 0 API calls spent. Change niche/location/count for a fresh search.`);
-    return cached;
+    const freshCached = cached.filter(c => !excludeDomains.includes(domainKey(c.website)));
+    if (freshCached.length) {
+      onStage(`AI Search: using saved result for this search (24h cache) - 0 API calls spent.`);
+      return freshCached.slice(0, Math.max(limit, 50));
+    }
+    // Cache exhausted for this area: do not spend another call repeating
+    // the same search - the caller expands to the next area instead.
+    onStage(`AI Search: saved result for ${location} is already fully checked - expanding instead of repeating the call.`);
+    return [];
   }
   const keys = normalizeKeys(apiKeys);
   if (!keys.some(Boolean)) {
@@ -1121,12 +1204,27 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
 
 // ---------------- Jobs ----------------
 const jobs = new Map();
+let latestJobId = '';
+// Live log (v1.9, owner's order): every real event of a run is appended
+// here in memory only (never a file, temp-clean rules untouched) so the
+// page can show exactly where the work is: area, website being checked,
+// saved, skipped with reason, API slot changes, source fallback.
+function jobLog(job, type, text) {
+  const last = job.log[job.log.length - 1];
+  if (last && last.type === type && last.text === text) return;
+  job.log.push({ seq: ++job.logSeq, at: new Date().toLocaleTimeString('en-GB'), type, text });
+  if (job.log.length > 200) job.log.splice(0, job.log.length - 200);
+}
 function newJob(kind, total) {
   const id = Math.random().toString(36).slice(2, 10);
   const job = { id, kind, total, done: 0, finished: false, results: [], stage: '',
     found: 0, researched: 0, kept: 0, skipped: 0, skipReasons: [], error: '', stageLog: [],
+    log: [], logSeq: 0, currentArea: '',
     startedAt: Date.now(), elapsedSec: 0, target: 0, stopRequested: false, stopReason: '' };
   jobs.set(id, job);
+  latestJobId = id;
+  // Keep only the last few jobs in memory.
+  while (jobs.size > 5) jobs.delete(jobs.keys().next().value);
   return job;
 }
 async function runBatchJob(job, urls, apiKeys, concurrency = 12) {
@@ -1135,8 +1233,14 @@ async function runBatchJob(job, urls, apiKeys, concurrency = 12) {
   async function worker() {
     while (idx < urls.length) {
       const my = idx++;
-      try { job.results[my] = await researchSite(urls[my], apiKeys); }
+      jobLog(job, 'checking', `Checking ${domainKey(urls[my])} (${my + 1}/${urls.length})...`);
+      try { job.results[my] = await researchSite(urls[my], apiKeys);
+        const r = job.results[my];
+        if (r && r.ok) jobLog(job, 'saved', `✓ Saved ${r.businessName || domainKey(urls[my])} - ${domainKey(urls[my])}`);
+        else jobLog(job, 'skip', `Skipped ${domainKey(urls[my])} - ${(r && r.error) || 'incomplete details'}`);
+      }
       catch (e) {
+        jobLog(job, 'skip', `Skipped ${domainKey(urls[my])} - could not be read: ${String(e.message || e)}`);
         job.results[my] = { url: urls[my], ok: false, error: String(e.message || e), foundCount: 0,
           totalFields: FIELDS.length, missing: [...FIELDS], at: new Date().toISOString() };
       }
@@ -1192,8 +1296,16 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
     web: 'Web Search (Free)', ai: 'AI Search (API Keys)' };
   const aiCallsAtStart = totalAiRequests(); job.aiCalls = 0;
   const onStage = s => { job.stage = s; job.aiCalls = totalAiRequests() - aiCallsAtStart;
-    if (job.stageLog[job.stageLog.length-1] !== s) job.stageLog.push(s); };
-  const onSkip = s => { job.skipped++; job.skipReasons.push(s); };
+    if (job.stageLog[job.stageLog.length-1] !== s) job.stageLog.push(s);
+    if (job.stageLog.length > 200) job.stageLog.splice(0, job.stageLog.length - 200);
+    if (/^Location found:|^Round \d+: no new websites found/.test(s)) return;
+    jobLog(job, /API Key slot|cooldown|limit finished/i.test(s) ? 'slot'
+      : /switched to|fallback/i.test(s) ? 'fallback'
+      : /expanding|searching .* in |no new websites/i.test(s) ? 'area' : 'stage', s); };
+  const onSkip = s => { job.skipped++; job.skipReasons.push(s);
+    jobLog(job, 'skip', `Skipped ${domainKey(s.website)} - ${s.reason}`); };
+  jobLog(job, 'area', `Started: ${niche} in ${location}, ${country} - target ${limit} complete businesses, source ${sourceNames[source]}` +
+    (durationMinutes ? `, run time ${durationMinutes >= 1440 ? '24 hours' : durationMinutes >= 720 ? 'all day (12 hours)' : durationMinutes + ' minutes'}` : '') + '.');
   const seen = new Set(loadData().history.map(h => domainKey(h.finalUrl || h.url)));
   const seenThisRun = [];
   const keptRows = [];
@@ -1203,7 +1315,7 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
     for (let round = 0; round < 10000 && job.kept < limit && !job.stopRequested; round++) {
       if (timeLeft() <= 0) { job.stopReason = 'the chosen run time finished'; break; }
       if (job.researched >= maxResearched) { job.stopReason = `stopped after researching ${job.researched} websites (safety cap)`; break; }
-      const batchSize = Math.max(20, Math.min(250, (limit - job.kept) * 3));
+      const batchSize = Math.max(50, Math.min(250, (limit - job.kept) * 5)); // one call brings as many as possible
       const area = areas[Math.min(areaIdx, areas.length - 1)];
       job.currentArea = area.label;
       onStage(`Round ${round + 1}: searching ${sourceNames[source]} in ${area.label} - saved ${job.kept}/${limit} so far` +
@@ -1230,10 +1342,11 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
         seen.add(key); seenThisRun.push(key); fresh.push(c);
       }
       job.found += fresh.length;
+      if (fresh.length) jobLog(job, 'stage', `Found ${fresh.length} new websites in ${area.label} - checking them now (saved ${job.kept}/${limit}, skipped ${job.skipped}).`);
       if (!fresh.length) {
         exhaustedRounds++;
         onStage(`Round ${round + 1}: no new websites found (${exhaustedRounds}/3 empty rounds) - widening the search...`);
-        if (exhaustedRounds >= 2) {
+        if (exhaustedRounds >= (source === 'ai' ? 1 : 2)) {
           if (areaIdx < areas.length - 1) {
             areaIdx++; exhaustedRounds = 0;
             onStage(`No new websites left in ${area.label} - expanding search to ${areas[areaIdx].label}. Saved ${job.kept}/${limit} so far.`);
@@ -1252,13 +1365,11 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
         continue;
       }
       exhaustedRounds = 0;
-      let idx = 0, activeClaims = 0;
+      let idx = 0;
       async function worker() {
         while (idx < fresh.length && job.kept < limit && !job.stopRequested && timeLeft() > 0) {
-          if (job.kept + activeClaims >= limit) { await sleep(150); continue; }
           const c = fresh[idx++];
-          activeClaims++;
-          let claimedKept = false;
+          jobLog(job, 'checking', `Checking ${domainKey(c.website)} (from ${sourceNames[source]}, area: ${area.label})...`);
           try {
             const row = await researchSite(c.website, apiKeys,
               { ...c.seed, aiFillMaxMissing: 3, city: c.seed?.city || (country === 'Bangladesh' ? location : ''),
@@ -1267,20 +1378,23 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
             const missingGate = gateFieldsFor(country).filter(f => !row[f]);
             if (missingGate.length) {
               job.skipped++;
-              job.skipReasons.push({ website: c.website,
-                reason: 'Incomplete - missing ' + missingGate.map(f => FIELD_LABELS[f]).join(', ') });
+              const reason = 'Incomplete - missing ' + missingGate.map(f => FIELD_LABELS[f]).join(', ');
+              job.skipReasons.push({ website: c.website, reason });
+              jobLog(job, 'skip', `Skipped ${domainKey(c.website)} - ${reason} (saved ${job.kept}/${limit}, skipped ${job.skipped})`);
             } else {
-              keptRows.push(row); job.kept++; claimedKept = true;
+              if (job.kept >= limit) { job.skipped++; jobLog(job, 'skip', `Skipped ${domainKey(c.website)} - target already full (${limit})`); continue; }
+              keptRows.push(row); job.kept++;
               const data = loadData();           // save immediately, live
               data.history = [row, ...data.history].slice(0, 5000);
               saveData(data);
+              jobLog(job, 'saved', `✓ Saved ${row.businessName || domainKey(c.website)} - ${domainKey(c.website)} (saved ${job.kept}/${limit}, researched ${job.researched}, skipped ${job.skipped})`);
               onStage(`Saved ${job.kept}/${limit} complete businesses (researched ${job.researched}, skipped ${job.skipped}) - still searching until the target is full...`);
             }
           } catch (e) {
             job.researched++; job.skipped++;
             job.skipReasons.push({ website: c.website, reason: 'Website could not be read: ' + String(e.message || e) });
+            jobLog(job, 'skip', `Skipped ${domainKey(c.website)} - website could not be read: ${String(e.message || e)} (saved ${job.kept}/${limit}, skipped ${job.skipped})`);
           }
-          if (!claimedKept) activeClaims--;
           job.done = job.researched + job.skipped;
           job.total = Math.max(job.found, job.done);
         }
@@ -1297,6 +1411,7 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
     job.error = String(e.message || e);
     job.stage = job.error;
   }
+  jobLog(job, job.error ? 'skip' : 'saved', job.stage);
   job.elapsedSec = Math.round((Date.now() - job.startedAt) / 100) / 10;
   job.finished = true;
 }
@@ -1334,7 +1449,7 @@ function buildXlsx(rows) {
   const headers = ['Website', ...FIELDS.map(f => FIELD_LABELS[f]), 'Found', 'Missing'];
   const all = [headers, ...rows.map(r => [r.finalUrl || r.url || '', ...FIELDS.map(k => r[k] || ''),
     `${r.foundCount ?? 0}/${r.totalFields ?? 9}`, (r.missing || []).join(', ')])];
-  const widths = [34,26,26,28,18,34,16,10,12,16,10,24];
+  const widths = [34,26,26,28,18,34,16,10,18,12,16,10,24];
   const sheetRows = all.map((row, ri) => `<row r="${ri + 1}">` + row.map((v, ci) =>
     `<c r="${colName(ci)}${ri + 1}" t="inlineStr"${ri === 0 ? ' s="1"' : ''}><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`).join('') + '</row>').join('');
   const cols = widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('');
@@ -1425,6 +1540,17 @@ const server = http.createServer(async (req, res) => {
       job.stopRequested = true;
       return sendJson(res, 200, { ok: true });
     }
+    if (u.pathname === '/api/job/active') {
+      const job = jobs.get(latestJobId);
+      if (!job) return sendJson(res, 200, { job: null });
+      return sendJson(res, 200, { job: { ...job, elapsedSec: job.finished ? job.elapsedSec : Math.round((Date.now() - job.startedAt) / 100) / 10 } });
+    }
+    if (u.pathname === '/api/job/clear-log' && req.method === 'POST') {
+      const body = await readBody(req);
+      const job = jobs.get(body.id || latestJobId);
+      if (job) job.log = [];
+      return sendJson(res, 200, { ok: true });
+    }
     if (u.pathname === '/api/job') {
       const job = jobs.get(u.searchParams.get('id'));
       if (!job) return sendJson(res, 404, { error: 'Job not found' });
@@ -1451,30 +1577,6 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       return sendJson(res, 200, { slots: keyStatuses(body.apiKeys) });
     }
-    if (u.pathname === '/api/pdf-editor/start' && req.method === 'POST') {
-      const body = await readBody(req);
-      const keys = (Array.isArray(body.apiKeys) ? body.apiKeys : []).map(k => String(k || '').trim()).slice(0, 5);
-      const edDir = path.join(HERE, 'pdf-editor');
-      try { fs.writeFileSync(path.join(edDir, '.shared-api-keys.json'), JSON.stringify(keys), { mode: 0o600 }); } catch {}
-      const url = 'http://127.0.0.1:8792/';
-      const alive = async () => { try { const r = await fetch(url, { signal: AbortSignal.timeout(1500) }); return r.ok; } catch { return false; } };
-      if (!(await alive())) {
-        const cands = [path.join(edDir,'venv','Scripts','python.exe'), path.join(edDir,'venv','bin','python'),
-                       'python', 'py', 'python3'].filter(c => !c.includes(path.sep) || fs.existsSync(c));
-        let started = false;
-        for (const py of cands) {
-          try {
-            const child = spawn(py, ['app.py','--port','8792','--no-browser'], { cwd: edDir, detached: true, stdio: 'ignore' });
-            child.unref(); started = true; break;
-          } catch {}
-        }
-        if (!started) return sendJson(res, 500, { error: 'Python was not found. Install Python from python.org (tick "Add python.exe to PATH"), then run START.bat again.' });
-        for (let i = 0; i < 40 && !(await alive()); i++) await new Promise(r => setTimeout(r, 500));
-        if (!(await alive())) return sendJson(res, 500, { error: 'PDF Editor did not start. Run START.bat once so first-time setup can install its library, then try Upload PDF again.' });
-      }
-      return sendJson(res, 200, { ok: true, url });
-    }
-
     if (u.pathname === '/api/check-update' && req.method === 'POST') {
       // Update hosting (v1.7): the GitHub repo is public (owner's
       // decision), so this PC can fetch version.json + the update ZIP
@@ -1511,10 +1613,6 @@ const server = http.createServer(async (req, res) => {
         for (const f of ['server.mjs','version.json','START.bat','README.txt'])
           if (fs.existsSync(path.join(HERE,f))) fs.copyFileSync(path.join(HERE,f), path.join(backupDir,f));
         if (fs.existsSync(path.join(HERE,'public'))) fs.cpSync(path.join(HERE,'public'), path.join(backupDir,'public'), {recursive:true});
-        if (fs.existsSync(path.join(HERE,'pdf-editor','app.py'))) {
-          fs.mkdirSync(path.join(backupDir,'pdf-editor'), {recursive:true});
-          fs.copyFileSync(path.join(HERE,'pdf-editor','app.py'), path.join(backupDir,'pdf-editor','app.py'));
-        }
         const zipPath = path.join(HERE, '.update.zip');
         fs.writeFileSync(zipPath, buf);
         const tmpDir = path.join(HERE, '.update-tmp');
@@ -1534,12 +1632,7 @@ const server = http.createServer(async (req, res) => {
         const preserve = new Set(['data.json','.shared-api-keys.json','key-usage.json','ai-cache.json','model-pref.json','.update.zip','.update-tmp']);
         for (const entry of fs.readdirSync(src)) {
           if (preserve.has(entry) || entry.startsWith('backup-')) continue;
-          if (entry === 'pdf-editor') {
-            for (const sub of fs.readdirSync(path.join(src,entry))) {
-              if (['venv','projects','.env','.shared-api-keys.json','.gemini-keys.json'].includes(sub)) continue;
-              fs.cpSync(path.join(src,entry,sub), path.join(HERE,entry,sub), {recursive:true, force:true});
-            }
-          } else fs.cpSync(path.join(src,entry), path.join(HERE,entry), {recursive:true, force:true});
+          fs.cpSync(path.join(src,entry), path.join(HERE,entry), {recursive:true, force:true});
         }
         fs.rmSync(tmpDir, { recursive:true, force:true }); fs.rmSync(zipPath, { force:true });
         return sendJson(res, 200, { ok:true, message:'Update installed. Close this software window and run START.bat again. Your business list and API Keys were kept. Backup saved in ' + path.basename(backupDir) });
@@ -1556,7 +1649,12 @@ const server = http.createServer(async (req, res) => {
       const data = loadData();
       const item = data.history.find(h => h.at === body.at && h.url === body.url) || data.history.find(h => h.url === body.url);
       if (!item) return sendJson(res, 404, { error: 'Record not found' });
+      const oldState = item.state, oldFull = item.stateFullName;
       for (const f of FIELDS) if (body.fields && f in body.fields) item[f] = String(body.fields[f] || '').trim();
+      if (item.legalName && isGenericLegalName(item.legalName)) item.legalName = '';
+      // State changed and full name was the old auto value (or empty): re-derive.
+      if (!item.stateFullName || (item.state !== oldState && item.stateFullName === oldFull))
+        item.stateFullName = stateFullNameFor(item.state, item.country);
       item.foundCount = FIELDS.filter(f => item[f]).length;
       item.missing = FIELDS.filter(f => !item[f]);
       item.editedAt = new Date().toISOString();
@@ -1571,9 +1669,13 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { sendJson(res, 500, { error: String(e.message || e) }); }
 });
 
+// v1.9: the local PDF option was removed at the owner's order. Delete
+// the old pdf-editor folder left by earlier versions so the software
+// stays light (the website PDF Editor is separate and untouched).
+try { fs.rmSync(path.join(HERE, 'pdf-editor'), { recursive: true, force: true }); } catch {}
 const startupClean = cleanTemp(false);
 if (startupClean.freedBytes > 0)
   console.log(`Temp auto-clean: freed ${(startupClean.freedBytes / 1048576).toFixed(1)} MB of old temp files.`);
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`SB Website Research v1.8 is running: http://127.0.0.1:${PORT}`);
+  console.log(`SB Website Research v1.9 is running: http://127.0.0.1:${PORT}`);
 });

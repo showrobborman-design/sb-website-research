@@ -1,16 +1,10 @@
-SB Website Research v1.8 - How to use
+SB Website Research v1.9 - How to use
 ======================================
 
 HOW IT WORKS / WHAT YOU NEED
 ----------------------------
 - A Windows PC, internet connection and a browser.
 - Node.js installed once (free, from https://nodejs.org - LTS version).
-- Python installed once for the PDF Editor (free, from
-  https://www.python.org/downloads/ - during install tick
-  "Add python.exe to PATH"). The first START.bat run then installs
-  one small library (PyMuPDF) automatically - internet needed that
-  one time. Without Python, Website Research still works, but
-  Upload PDF will not open.
 - API Keys are optional for basic use. They are needed for AI Search
   and for the optional AI gap-filling (see below).
 - Double-click START.bat. A small local server starts on your own PC
@@ -182,25 +176,6 @@ v1.4 FIX - "AI Search ... HTTP 404" ON BOTH KEYS
 - If a future model is retired, the software switches by itself.
 
 
-UPLOAD PDF - LOCAL PDF EDITOR (new in v1.5)
-------------------------------------------
-- Press "Upload PDF" (left sidebar, top of the page, or beside
-  Edit/Copy in the Business List). The PDF Editor starts on your
-  own PC only (http://127.0.0.1:8792) and opens in a new tab.
-  It starts only when you press the button, so it uses no RAM
-  before that.
-- In the editor: upload a PDF, it scans every text line, you edit
-  the lines, then Save downloads the PDF with the same filename.
-  Background, logo and design are not touched.
-- Your 5 API Key slots from AI Settings are shared with the editor
-  automatically (Smart Scan uses the same keys, with rotation).
-  You do not need to paste keys again.
-- Local editor version note: this is the local edition of the
-  editor. The website edition may have newer small fixes first.
-- Keep this ZIP private: the local editor has no license login on
-  your own PC, so anyone you give the ZIP to could use the editor
-  free. Your website, server and license keys are not affected.
-
 CHECK FOR UPDATE
 ----------------
 - Press "Check for Update" in the left sidebar. If a new version
@@ -212,20 +187,15 @@ CHECK FOR UPDATE
 
 TEMP AUTO-CLEAN (new in v1.6)
 -----------------------------
-- Searching/researching and PDF editing create temp files. They are
-  now deleted automatically so the software folder never grows heavy
-  on your PC:
-  * Every start: leftover update files, tmp folders, PDF project
-    temp files older than 24 hours, old update backups (the newest
-    2 are kept) and oversized log files are cleaned.
-  * PDF Editor: after you download a saved PDF, its processed temp
-    copy is deleted (your saved PDF in Downloads stays). Uploaded
-    temp copies older than 24 hours are deleted on the next start.
+- Searching/researching creates temp files. They are deleted
+  automatically so the software folder never grows heavy on your PC:
+  * Every start: leftover update files, tmp folders, old update
+    backups (the newest 2 are kept) and oversized log files.
   * Log files are trimmed automatically above 1 MB.
 - The left sidebar shows the current temp size and a "Clean Now"
   button if you want to clean immediately.
 - NEVER deleted: your business list (data.json), your API Keys,
-  and your saved Excel/PDF files.
+  and your saved Excel files.
 
 
 API KEY STATUS, USAGE COUNT + QUOTA SAVING (new in v1.8)
@@ -255,14 +225,40 @@ API KEY STATUS, USAGE COUNT + QUOTA SAVING (new in v1.8)
   all hit a limited slot before its cooldown is recorded.
 - The finished message shows "API calls used in this search".
 
-PDF SAVE FIX (v1.8)
+WHAT IS NEW IN v1.9
 -------------------
-- Save in the local PDF Editor makes NO AI/API call, so an
-  exhausted API quota can never block saving. Edits that need
-  no AI always save.
-- Save now has a timeout with a clear English error and a
-  retry instruction, instead of sitting on "Saving..." forever.
-  The button shows the elapsed seconds while saving.
-
-
-v1.8 notes: live percentage meter per API Key, target search up to 5000 with live results, run duration (2h/all day/24h), city->nearby->state expansion shown in progress, OpenStreetMap mirror + Web Search fallback, grounding-quota retry, version handshake warning.
+- LIVE LOG panel under the 3D timer: watch the work as it happens.
+  Every line is real and timed - which area is being searched
+  (city -> nearby -> state, always named), which website is being
+  checked right now and from which source, saved businesses with
+  their name, skipped websites with the reason (which field is
+  missing, or the site could not be read), API Key slot changes
+  and limit/cooldown, and automatic source fallback. Saved
+  businesses still appear in the Business List immediately.
+- The log keeps the last 200 lines, scrolls by itself (scroll up
+  to read older lines - it will not pull you back), and has a
+  Clear log button. Refreshing the page brings back the running
+  search and its log. The log is kept in memory only, never in a
+  file.
+- QUOTA SAVING WITHOUT SLOWING DOWN: website checks stay parallel
+  and fast. AI calls now run one at a time on one slot - the next
+  slot is touched only when the current one really hits its
+  limit, and the slot in use is marked "Now using this slot" on
+  its bar. Several websites needing AI gap-fill share ONE AI
+  call (batch fill, up to 10 websites) instead of one call each.
+  A repeated AI Search for the same niche + area is served from
+  the 24-hour saved result with 0 calls, and when that saved
+  result is fully checked the search expands to the next area
+  instead of repeating the same call. One AI Search call brings
+  as many websites as possible.
+- Edit Details has a new "State Full Name" row: OR becomes Oregon,
+  CA becomes California, NY becomes New York - every US state is
+  filled automatically, stays editable, and is included in the
+  Excel, CSV and JSON exports.
+- Generic words are never accepted as a Legal Name: "Our Company"
+  and similar phrases are rejected, so Legal Name stays empty /
+  Not found unless the site shows a real registered name.
+- The local document-editor option was removed at the owner's
+  order, so the software is lighter and Python is no longer
+  needed - only Node.js. Updating to v1.9 deletes the old
+  editor folder from this software folder automatically.

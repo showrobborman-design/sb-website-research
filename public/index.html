@@ -68,6 +68,9 @@
   .meterInner { height:100%; width:0%; border-radius:99px; transition:width .5s, background .5s; background:#12b981; }
   .meterInner.warn { background:linear-gradient(92deg,#f59e0b,#ff8a3d); }
   .meterInner.full { background:linear-gradient(92deg,#e11d48,#b81f3e); }
+  .slotCard.activeSlot { outline:3px solid #12b981; box-shadow:0 0 0 4px #dcf7ea; }
+  .nowUsing { display:none; margin-top:6px; font-size:12.5px; font-weight:900; color:#0d7a55; }
+  .slotCard.activeSlot .nowUsing { display:block; }
   .meterText { margin-top:5px; font-size:13px; font-weight:800; color:#141a2e; }
   .signalWrap { display:none; align-items:center; gap:14px; margin-top:14px; }
   .signal3d { width:54px; height:54px; position:relative; flex:0 0 54px; perspective:220px; }
@@ -82,6 +85,16 @@
   @keyframes spinY { from{transform:rotateY(0) rotateZ(360deg)} to{transform:rotateY(360deg) rotateZ(0)} }
   @keyframes spinZ { from{transform:rotateZ(0)} to{transform:rotateZ(-360deg)} }
   @keyframes pulseCore { 0%,100%{transform:scale(1)} 50%{transform:scale(1.25)} }
+  .liveLogWrap { display:none; margin-top:14px; background:#0d1226; border:1px solid #26305c; border-radius:14px; overflow:hidden; }
+  .liveLogHead { display:flex; justify-content:space-between; align-items:center; padding:9px 14px; background:#141b3d; color:#fff; font-weight:900; font-size:14px; }
+  .liveLogHead button { padding:4px 12px; font-size:12.5px; border-radius:8px; }
+  #liveLog { max-height:270px; overflow-y:auto; padding:10px 14px; font-family:Consolas,'Courier New',monospace; font-size:13px; line-height:1.75; color:#c9d4ff; }
+  #liveLog .lt { color:#7a87ad; }
+  #liveLog .saved { color:#3ddc97; font-weight:700; }
+  #liveLog .skip { color:#ffb3c1; }
+  #liveLog .checking { color:#9fd0ff; }
+  #liveLog .area { color:#ffe9a8; font-weight:700; }
+  #liveLog .slot, #liveLog .fallback { color:#ffb347; font-weight:700; }
   .signalClock { font-size:22px; font-weight:900; font-variant-numeric:tabular-nums; }
   .signalSub { color:#5c6a94; font-size:13px; font-weight:700; }
   #versionWarn { display:none; background:#ffe1e6; border:2px solid #e11d48; color:#7f1d2d; border-radius:14px;
@@ -134,7 +147,6 @@
     <a href="#queueCard">📋 Business List <span class="countPill" id="sideCount">0</span></a>
     <a href="#batchCard">🔍 Batch Research</a>
     <a href="#aiCard">🔑 API Key Settings</a>
-    <a href="#" id="uploadPdfSide">📄 Upload PDF</a>
     <a href="#" id="checkUpdateSide">⬆️ Check for Update</a>
   </nav>
   <div class="vault"><b>🔒 Local data vault</b>All business data stays on this PC. Nothing is uploaded anywhere.
@@ -155,7 +167,6 @@
       <button class="light" id="csvBtn">⬇️ Export CSV</button>
       <button class="green" id="xlsxBtn">⬇️ Excel Download</button>
       <button class="light" id="jsonBtn">⬇️ JSON</button>
-      <button class="light" id="uploadPdfTop">📄 Upload PDF</button>
     </div>
   </div>
 
@@ -278,6 +289,10 @@
         <div><div class="signalClock" id="signalClock">00:00:00</div>
         <div class="signalSub" id="signalSub">Searching...</div></div>
       </div>
+      <div class="liveLogWrap" id="liveLogWrap">
+        <div class="liveLogHead"><span>📡 Live Log — watch the work as it happens</span><button class="light" id="clearLogBtn" type="button">Clear log</button></div>
+        <div id="liveLog"></div>
+      </div>
       <div class="barOuter" style="margin-top:12px"><div class="barInner" id="findBar"></div></div>
       <div class="progressText" id="findProgressText" style="font-size:17px"></div>
       <div id="findSummary" style="display:none;margin-top:14px;background:#dcf7ea;border:1px solid #9fe3c3;border-radius:14px;padding:16px 18px;line-height:1.7"></div>
@@ -360,7 +375,7 @@ const FIELDS = [
   ['businessName','Business Name'], ['legalName','Legal Name'],
   ['email','Email'], ['phone','Phone'],
   ['street','Street Address'], ['city','City'],
-  ['state','State / District'], ['zip','ZIP / Postal Code'], ['country','Country'],
+  ['state','State / District'], ['stateFullName','State Full Name'], ['zip','ZIP / Postal Code'], ['country','Country'],
 ];
 let allRows = [];
 let editing = null;
@@ -377,6 +392,7 @@ $('slots').innerHTML = [1,2,3,4,5].map(i =>
    <div class="keyState not-tested" id="keyState${i}"><span class="dot not-tested"></span>Not tested yet</div>
    <div class="meterOuter"><div class="meterInner" id="meterInner${i}"></div></div>
    <div class="meterText" id="meterText${i}">Used 0% · Left 100%</div>
+   <div class="nowUsing">▶ Now using this slot</div>
    <div class="keyCounts" id="keyCounts${i}">Today: 0 requests · 0 success · 0 failed · 0 limit</div></div>`).join('');
 let lastKeyStatuses = [];
 function fmtLeft(ms){ const sec=Math.max(0,Math.ceil(ms/1000)); return sec<60 ? sec+'s' : Math.floor(sec/60)+'m '+String(sec%60).padStart(2,'0')+'s'; }
@@ -387,7 +403,7 @@ function renderKeyStatuses(){
     let label = st.label;
     if(st.cooldownUntil && st.cooldownUntil > Date.now())
       label = label.replace(/cooldown [^ ]+( [0-9]{2}s)?/i, 'cooldown ' + fmtLeft(st.cooldownUntil - Date.now()));
-    card.className = 'slotCard ' + st.state;
+    card.className = 'slotCard ' + st.state + (st.active ? ' activeSlot' : '');
     el.className = 'keyState ' + st.state;
     el.innerHTML = '<span class="dot ' + st.state + '"></span>' + esc(label) +
       (st.model ? ' <span style="font-weight:600">(' + esc(st.model) + ')</span>' : '');
@@ -410,7 +426,7 @@ async function refreshKeyStatus(){
     renderKeyStatuses();
   }catch(e){ /* status is best-effort; software keeps working */ }
 }
-setInterval(refreshKeyStatus, 5000);
+setInterval(refreshKeyStatus, 2000);
 setInterval(renderKeyStatuses, 1000);
 async function testKey(idx, btn){
   const key = document.querySelectorAll('.apiKeySlot')[idx].value.trim();
@@ -508,7 +524,6 @@ function render(){
       <td style="white-space:nowrap">
         <button class="light small" onclick="openEdit(${i})">✏️ Edit</button>
         <button class="light small" onclick="copyRow(${i}, this)">📋 Copy</button>
-        <button class="light small" onclick="openPdfEditor(this)">📄 Upload PDF</button>
       </td></tr>`;
   }).join('');
   $('emptyNote').style.display = rows.length ? 'none' : 'block';
@@ -531,20 +546,6 @@ async function copyRow(i, btn){
 }
 
 
-async function openPdfEditor(btn){
-  const old = btn ? btn.textContent : '';
-  if (btn) btn.textContent = '⏳ Starting...';
-  try {
-    const r = await fetch('/api/pdf-editor/start', { method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ apiKeys: currentApiKeys() }) });
-    const d = await r.json();
-    if (!r.ok) { alert(d.error || 'PDF Editor did not start.'); return; }
-    window.open(d.url, '_blank');
-  } catch(e) { alert('PDF Editor did not start. Keep the START.bat window open and try again.'); }
-  finally { if (btn) btn.textContent = old; }
-}
-document.getElementById('uploadPdfSide').onclick = e => { e.preventDefault(); openPdfEditor(e.currentTarget); };
-document.getElementById('uploadPdfTop').onclick = e => openPdfEditor(e.currentTarget);
 
 
 document.getElementById('checkUpdateSide').onclick = async e => {
@@ -582,11 +583,28 @@ document.getElementById('cleanNowBtn').onclick = async e => {
 loadTempInfo();
 
 // Edit modal
+const US_STATE_NAMES = {AL:'Alabama',AK:'Alaska',AZ:'Arizona',AR:'Arkansas',CA:'California',CO:'Colorado',CT:'Connecticut',DE:'Delaware',DC:'District of Columbia',FL:'Florida',GA:'Georgia',HI:'Hawaii',ID:'Idaho',IL:'Illinois',IN:'Indiana',IA:'Iowa',KS:'Kansas',KY:'Kentucky',LA:'Louisiana',ME:'Maine',MD:'Maryland',MA:'Massachusetts',MI:'Michigan',MN:'Minnesota',MS:'Mississippi',MO:'Missouri',MT:'Montana',NE:'Nebraska',NV:'Nevada',NH:'New Hampshire',NJ:'New Jersey',NM:'New Mexico',NY:'New York',NC:'North Carolina',ND:'North Dakota',OH:'Ohio',OK:'Oklahoma',OR:'Oregon',PA:'Pennsylvania',RI:'Rhode Island',SC:'South Carolina',SD:'South Dakota',TN:'Tennessee',TX:'Texas',UT:'Utah',VT:'Vermont',VA:'Virginia',WA:'Washington',WV:'West Virginia',WI:'Wisconsin',WY:'Wyoming',PR:'Puerto Rico',GU:'Guam',VI:'U.S. Virgin Islands',AS:'American Samoa',MP:'Northern Mariana Islands'};
+function stateFullNameFor(state, country){
+  const st = String(state||'').trim();
+  if(!st) return '';
+  if(country === 'Bangladesh') return st;
+  return US_STATE_NAMES[st.toUpperCase()] || st;
+}
 function openEdit(i){
   editing = allRows[i];
+  if(!editing.stateFullName) editing.stateFullName = stateFullNameFor(editing.state, editing.country);
   $('editUrl').textContent = editing.finalUrl || editing.url;
   $('editGrid').innerHTML = FIELDS.map(([k,label]) =>
     `<div><label class="flabel">${label}</label><input data-field="${k}" value="${esc(editing[k]||'')}" placeholder="Not found — type it yourself"></div>`).join('');
+  const stateInp = document.querySelector('#editGrid input[data-field="state"]');
+  const fullInp = document.querySelector('#editGrid input[data-field="stateFullName"]');
+  const countryInp = document.querySelector('#editGrid input[data-field="country"]');
+  let lastAuto = stateFullNameFor(stateInp.value, countryInp.value);
+  stateInp.addEventListener('input', () => {
+    const auto = stateFullNameFor(stateInp.value, countryInp.value);
+    if(!fullInp.value.trim() || fullInp.value.trim() === lastAuto) fullInp.value = auto;
+    lastAuto = auto;
+  });
   $('overlay').classList.add('open');
 }
 $('editCloseBtn').onclick = () => $('overlay').classList.remove('open');
@@ -615,6 +633,94 @@ $('editSaveBtn').onclick = async () => {
 };
 
 // Find Businesses
+
+// ---- Live log (v1.9) ----
+let currentFindJobId = null;
+let logSeqSeen = 0, logJobId = null;
+function renderLiveLog(job){
+  if(!job || !Array.isArray(job.log)) return;
+  if(logJobId !== job.id){ logJobId = job.id; logSeqSeen = 0; $('liveLog').innerHTML = ''; }
+  const box = $('liveLog');
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 50;
+  let added = false;
+  for(const line of job.log){
+    if(line.seq <= logSeqSeen) continue;
+    logSeqSeen = line.seq; added = true;
+    const div = document.createElement('div');
+    div.className = line.type || 'stage';
+    div.innerHTML = '<span class="lt">[' + esc(line.at) + ']</span> ' + esc(line.text);
+    box.appendChild(div);
+  }
+  while(box.children.length > 200) box.removeChild(box.firstChild);
+  if(added && nearBottom) box.scrollTop = box.scrollHeight;
+  if(job.log.length) $('liveLogWrap').style.display = 'block';
+}
+$('clearLogBtn').onclick = async () => {
+  $('liveLog').innerHTML = '';
+  try{ await fetch('/api/job/clear-log', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ id: logJobId || currentFindJobId }) }); }catch(e){}
+};
+async function pollFindJob(jobId, startedAtMs){
+  currentFindJobId = jobId;
+  $('findProgressWrap').style.display = 'block';
+  $('signalWrap').style.display = 'flex';
+  $('liveLogWrap').style.display = 'block';
+  $('findBtn').disabled = true;
+  $('stopFindBtn').style.display = 'inline-block';
+  $('stopFindBtn').disabled = false; $('stopFindBtn').textContent = '⏹️ Stop';
+  const sigStart = startedAtMs || Date.now();
+  clearInterval(window._sigTimer);
+  window._sigTimer = setInterval(() => {
+    const sec = Math.floor((Date.now() - sigStart) / 1000);
+    $('signalClock').textContent = [sec/3600, sec/60%60, sec%60]
+      .map(v => String(Math.floor(v)).padStart(2,'0')).join(':');
+  }, 500);
+  try{
+    while(true){
+      const job = await (await fetch('/api/job?id=' + jobId)).json();
+      if(job.error && !job.stage) throw new Error(job.error);
+      $('findBar').style.width = (job.target ? Math.min(100, job.kept / job.target * 100) : 5) + '%';
+      $('findProgressText').style.whiteSpace = 'pre-line';
+      $('findProgressText').textContent = job.finished ? '' :
+        `⏳ Saved ${job.kept}/${job.target} complete → Researched ${job.researched}, Skipped ${job.skipped}, Found ${job.found} websites · ${job.elapsedSec || 0}s — live details in the log below (Stop button above)`;
+      $('signalSub').textContent = (job.finished ? 'Finished' : 'Searching') +
+        (job.currentArea ? ' in ' + job.currentArea : '') + ` · Saved ${job.kept}/${job.target}`;
+      renderLiveLog(job);
+      refreshKeyStatus();
+      if(!window._liveAt || Date.now() - window._liveAt > 1800){
+        window._liveAt = Date.now();
+        loadHistory();
+      }
+      if(job.finished){
+        if(job.error && job.kept === 0 && job.researched === 0){
+          $('findProgressText').textContent = '❌ ' + job.error;
+        } else {
+          $('findProgressText').textContent = `✅ Finished in ${job.elapsedSec}s · API calls used in this search: ${job.aiCalls ?? 0} — nothing else to press.`;
+          $('findSummary').style.display = 'block';
+          $('findSummary').innerHTML =
+            `<b style="font-size:17px">✅ Done! Saved ${job.kept}/${job.target} complete businesses to your Business List. Found ${job.found} websites → Researched ${job.researched} → Skipped ${job.skipped}.${job.stopReason ? ' Stopped because: ' + esc(job.stopReason) + '.' : ''}</b><br>` +
+            `Saved businesses are already in the Business List below — you can Edit them, then press Excel Download at the top. Skipped websites and their reasons are in the Live Log above and listed under this box.<br>` +
+            `<button class="green small" style="margin-top:10px" onclick="document.getElementById('queueCard').scrollIntoView({behavior:'smooth'})">📋 Go to Business List</button>`;
+          if(job.skipReasons && job.skipReasons.length){
+            $('skipBox').style.display = 'block';
+            $('skipBox').innerHTML = '<b>These websites were checked automatically and skipped (incomplete details or could not be read). You do not need to do anything with this list:</b><br>' + job.skipReasons.map(s =>
+              `• ${esc(s.website)} — ${esc(s.reason)}`).join('<br>');
+          }
+          await loadHistory();
+        }
+        break;
+      }
+      await new Promise(r=>setTimeout(r, 700));
+    }
+  }catch(e){ $('findProgressText').textContent = '❌ Error: ' + e.message; $('findBtn').disabled = false; }
+  $('findBtn').disabled = false;
+  $('stopFindBtn').style.display = 'none';
+  clearInterval(window._sigTimer);
+  $('signalWrap').style.display = 'none';
+  currentFindJobId = null;
+  loadHistory();
+}
+
 $('findBtn').onclick = async () => {
   const niche = $('niche').value;
   const customNiche = $('customNiche').value.trim();
@@ -644,63 +750,9 @@ $('findBtn').onclick = async () => {
         limit: Math.max(1, Math.min(5000, Number($('customTarget').value) || Number($('findLimit').value))), durationMinutes: Number($('runDuration').value), googleKey, concurrency: Number($('scanSpeed').value), apiKeys: currentApiKeys() }) });
     const started = await res.json();
     if(started.error) throw new Error(started.error);
-    currentFindJobId = started.jobId;
-    $('signalWrap').style.display = 'flex';
-    const sigStart = Date.now();
-    clearInterval(window._sigTimer);
-    window._sigTimer = setInterval(() => {
-      const sec = Math.floor((Date.now() - sigStart) / 1000);
-      $('signalClock').textContent = [sec/3600, sec/60%60, sec%60]
-        .map(v => String(Math.floor(v)).padStart(2,'0')).join(':');
-    }, 500);
-    $('stopFindBtn').style.display = 'inline-block';
-    $('stopFindBtn').disabled = false; $('stopFindBtn').textContent = '⏹️ Stop';
-    while(true){
-      const job = await (await fetch('/api/job?id=' + started.jobId)).json();
-      $('findBar').style.width = (job.target ? Math.min(100, job.kept / job.target * 100) : 5) + '%';
-      const stageLines = (job.stageLog || []).slice(-3).join('\n');
-      $('findProgressText').style.whiteSpace = 'pre-line';
-      $('findProgressText').textContent = (job.found
-        ? `⏳ Saved ${job.kept}/${job.target} complete → Researched ${job.researched}, Skipped ${job.skipped}, Found ${job.found} websites · ${job.elapsedSec || 0}s — searching continues until the target is full (Stop button above)`
-        : `⏳ ${job.stage || 'Searching...'} · ${job.elapsedSec || 0}s — please wait, everything is automatic`) +
-        (stageLines && stageLines !== job.stage ? '\n' + stageLines : '');
-      $('signalSub').textContent = 'Searching' + (job.currentArea ? ' in ' + job.currentArea : '') +
-        ` · Saved ${job.kept}/${job.target}`;
-      refreshKeyStatus();
-      // Live results: every saved business appears in the list at once,
-      // not only after the whole search finishes.
-      if(!window._liveAt || Date.now() - window._liveAt > 1800){
-        window._liveAt = Date.now();
-        loadHistory();
-      }
-      if(job.finished){
-        if(job.error){
-          $('findProgressText').textContent = '❌ ' + job.error;
-        } else {
-          $('findProgressText').textContent = `✅ Finished in ${job.elapsedSec}s · API calls used in this search: ${job.aiCalls ?? 0} — nothing else to press.`;
-          $('findSummary').style.display = 'block';
-          $('findSummary').innerHTML =
-            `<b style="font-size:17px">✅ Done! Saved ${job.kept}/${job.target} complete businesses to your Business List. Found ${job.found} websites → Researched ${job.researched} → Skipped ${job.skipped}.${job.stopReason ? ' Stopped because: ' + esc(job.stopReason) + '.' : ''}</b><br>` +
-            `Saved businesses are already in the Business List below — you can Edit them, then press Excel Download at the top. Skipped websites and their reasons are listed under this box.<br>` +
-            `<button class="green small" style="margin-top:10px" onclick="document.getElementById('queueCard').scrollIntoView({behavior:'smooth'})">📋 Go to Business List</button>`;
-          if(job.skipReasons && job.skipReasons.length){
-            $('skipBox').style.display = 'block';
-            $('skipBox').innerHTML = '<b>These websites were checked automatically and skipped (incomplete details or could not be read). You do not need to do anything with this list:</b><br>' + job.skipReasons.map(s =>
-              `• ${esc(s.website)} — ${esc(s.reason)}`).join('<br>');
-          }
-          await loadHistory();
-        }
-        break;
-      }
-      await new Promise(r=>setTimeout(r, 900));
-    }
+    await pollFindJob(started.jobId, Date.now());
+    return;
   }catch(e){ $('findProgressText').textContent = '❌ Error: ' + e.message; }
-  $('findBtn').disabled = false;
-  $('stopFindBtn').style.display = 'none';
-  clearInterval(window._sigTimer);
-  $('signalWrap').style.display = 'none';
-  currentFindJobId = null;
-  loadHistory();
 };
 
 // Batch Research
@@ -769,7 +821,22 @@ async function loadHistory(){
   render();
 }
 loadHistory();
-const PAGE_VERSION = '1.8.0';
+const PAGE_VERSION = '1.9.0';
+// Refresh-resume (v1.9): if a run is still going (or just finished),
+// bring its live log and progress back instead of a blank page.
+(async () => {
+  try{
+    const d = await (await fetch('/api/job/active')).json();
+    const job = d.job;
+    if(!job || job.kind !== 'find') return;
+    if(!job.finished){ pollFindJob(job.id, job.startedAt); }
+    else if(job.log && job.log.length){
+      $('findProgressWrap').style.display = 'block';
+      renderLiveLog(job);
+      $('findProgressText').textContent = 'Last run: ' + (job.stage || '');
+    }
+  }catch(e){}
+})();
 (async () => {
   try{
     const d = await (await fetch('/api/version')).json();
@@ -781,7 +848,6 @@ const PAGE_VERSION = '1.8.0';
       '(This page is v' + PAGE_VERSION + ' but the running server is older - Test and status can disagree until you restart.)';
   }
 })();
-let currentFindJobId = null;
 $('stopFindBtn').onclick = async () => {
   if(!currentFindJobId) return;
   $('stopFindBtn').disabled = true; $('stopFindBtn').textContent = '⏹️ Stopping...';
