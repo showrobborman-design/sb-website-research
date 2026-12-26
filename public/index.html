@@ -50,7 +50,20 @@
   textarea:focus, input:focus, select:focus { border-color:#5b3df0; box-shadow:0 0 0 3px rgba(91,61,240,.15); }
   textarea { min-height:128px; resize:vertical; }
   label.flabel { font-size:13px; font-weight:700; color:#5c6a94; display:block; margin-bottom:5px; }
-  .slots { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin-bottom:14px; }
+  .slots { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; margin-bottom:14px; }
+  .slotCard { border:1.5px solid #e3e8f5; border-radius:14px; padding:12px; background:#fbfcff; }
+  .slotCard.limit, .slotCard.error { border-color:#f3a6b8; background:#fff5f7; }
+  .slotCard.cooldown { border-color:#f2dfae; background:#fffaf0; }
+  .slotCard.working { border-color:#a7e8cb; background:#f4fdf8; }
+  .keyState { margin-top:8px; font-size:13px; font-weight:800; line-height:1.5; word-break:break-word; }
+  .keyState .dot { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:7px; vertical-align:-1px; }
+  .dot.working { background:#12b981; box-shadow:0 0 0 3px #dcf7ea; }
+  .dot.limit, .dot.error { background:#e11d48; box-shadow:0 0 0 3px #ffe1e6; }
+  .dot.cooldown { background:#f59e0b; box-shadow:0 0 0 3px #fff3d6; }
+  .dot.empty, .dot.not-tested { background:#c3cbdf; box-shadow:0 0 0 3px #eef1fa; }
+  .keyState.working { color:#0d7a55; } .keyState.limit, .keyState.error { color:#b81f3e; }
+  .keyState.cooldown { color:#9a6b00; } .keyState.empty, .keyState.not-tested { color:#7a87ad; }
+  .keyCounts { margin-top:5px; font-size:12.5px; color:#5c6a94; line-height:1.6; }
   .findGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:14px; margin-bottom:14px; }
   .sourceRow { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
   .sourceOpt { flex:1 1 240px; border:1.5px solid #c9d4f2; border-radius:14px; padding:14px 16px; cursor:pointer; background:#fbfcff; }
@@ -91,7 +104,7 @@
 <aside>
   <div class="brand">
     <div class="logoMark">SB</div>
-    <div><b>SB Website<br>Research</b><span>PC App · v1.6</span></div>
+    <div><b>SB Website<br>Research</b><span>PC App · v1.7</span></div>
   </div>
   <nav>
     <a href="#" class="active">🏠 Dashboard</a>
@@ -256,6 +269,7 @@
     <h3>AI Settings</h3>
     <p>Optional. If a website has incomplete details, AI reads the page text and fills in only real details — never made up. There are <b>5 API Key slots</b>: when one hits its limit, the next one is used automatically. Keys stay on this PC only.</p>
     <div class="slots" id="slots"></div>
+    <p class="muted" style="margin-bottom:12px">Status colours: <b style="color:#0d7a55">green = Working</b>, <b style="color:#9a6b00">yellow = Cooldown</b>, <b style="color:#b81f3e">red = Limit finished / Error</b>, grey = Empty or Not tested. Counts are this software's own AI requests today (AI Search, AI fill, Test) and stay after restart. Honest limit: Google does not tell how much quota is left for an API Key, so no remaining-quota number can be shown - the red/green status is Google's last answer to this software.</p>
     <button class="light" id="saveKeysBtn">💾 Save API Keys</button>
     <span id="keyStatus" class="muted" style="margin-left:10px"></span>
   </div>
@@ -315,9 +329,39 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 // 5 API Key slots (AI fill)
 const savedKeys = JSON.parse(localStorage.getItem('sbwr_api_keys') || '[]');
 $('slots').innerHTML = [1,2,3,4,5].map(i =>
-  `<div><label class="flabel">API Key ${i}</label><input type="password" class="apiKeySlot" placeholder="Paste API Key ${i}" value="${esc(savedKeys[i-1]||'')}">
+  `<div class="slotCard" id="slotCard${i}"><label class="flabel">API Key ${i}</label><input type="password" class="apiKeySlot" placeholder="Paste API Key ${i}" value="${esc(savedKeys[i-1]||'')}">
    <div style="margin-top:6px;display:flex;gap:8px;align-items:center"><button class="light small" type="button" onclick="testKey(${i-1}, this)">🧪 Test</button>
-   <span class="muted keyTestResult"></span></div></div>`).join('');
+   <span class="muted keyTestResult"></span></div>
+   <div class="keyState not-tested" id="keyState${i}"><span class="dot not-tested"></span>Not tested yet</div>
+   <div class="keyCounts" id="keyCounts${i}">Today: 0 requests · 0 success · 0 failed · 0 limit</div></div>`).join('');
+let lastKeyStatuses = [];
+function fmtLeft(ms){ const sec=Math.max(0,Math.ceil(ms/1000)); return sec<60 ? sec+'s' : Math.floor(sec/60)+'m '+String(sec%60).padStart(2,'0')+'s'; }
+function renderKeyStatuses(){
+  for(const st of lastKeyStatuses){
+    const card = $('slotCard'+st.slot), el = $('keyState'+st.slot), counts = $('keyCounts'+st.slot);
+    if(!card) continue;
+    let label = st.label;
+    if(st.cooldownUntil && st.cooldownUntil > Date.now())
+      label = label.replace(/cooldown [^ ]+( [0-9]{2}s)?/i, 'cooldown ' + fmtLeft(st.cooldownUntil - Date.now()));
+    card.className = 'slotCard ' + st.state;
+    el.className = 'keyState ' + st.state;
+    el.innerHTML = '<span class="dot ' + st.state + '"></span>' + esc(label) +
+      (st.model ? ' <span style="font-weight:600">(' + esc(st.model) + ')</span>' : '');
+    const c = st.counts || {};
+    counts.textContent = `Today: ${c.requests||0} requests · ${c.success||0} success · ${c.fail||0} failed · ${c.limit||0} limit` +
+      (st.lastAt ? ' · last: ' + new Date(st.lastAt).toLocaleTimeString() : '');
+  }
+}
+async function refreshKeyStatus(){
+  try{
+    const r = await (await fetch('/api/key-status', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ apiKeys: currentApiKeys() }) })).json();
+    lastKeyStatuses = r.slots || [];
+    renderKeyStatuses();
+  }catch(e){ /* status is best-effort; software keeps working */ }
+}
+setInterval(refreshKeyStatus, 5000);
+setInterval(renderKeyStatuses, 1000);
 async function testKey(idx, btn){
   const key = document.querySelectorAll('.apiKeySlot')[idx].value.trim();
   const out = btn.parentElement.querySelector('.keyTestResult');
@@ -325,11 +369,12 @@ async function testKey(idx, btn){
   btn.disabled = true; out.textContent = '⏳ Testing...'; out.style.color = '';
   try{
     const r = await (await fetch('/api/test-key', { method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ key }) })).json();
+      body: JSON.stringify({ key, slot: idx + 1 }) })).json();
     out.textContent = (r.ok ? '✓ ' : '✗ ') + r.message;
     out.style.color = r.ok ? '#0d7a55' : '#b81f3e';
   }catch(e){ out.textContent = '✗ Could not test: ' + e.message; out.style.color = '#b81f3e'; }
   btn.disabled = false;
+  refreshKeyStatus();
 }
 function currentApiKeys(){ return [...document.querySelectorAll('.apiKeySlot')].map(i=>i.value.trim()); }
 function keyStatus(){
@@ -342,6 +387,7 @@ $('saveKeysBtn').onclick = () => {
   setTimeout(()=>$('saveKeysBtn').textContent='💾 Save API Keys', 1800);
 };
 keyStatus();
+refreshKeyStatus();
 
 
 // Country / city / district lists
@@ -541,14 +587,18 @@ $('findBtn').onclick = async () => {
     while(true){
       const job = await (await fetch('/api/job?id=' + started.jobId)).json();
       $('findBar').style.width = (job.total ? job.done / job.total * 100 : 5) + '%';
-      $('findProgressText').textContent = job.found
+      const stageLines = (job.stageLog || []).slice(-3).join('\n');
+      $('findProgressText').style.whiteSpace = 'pre-line';
+      $('findProgressText').textContent = (job.found
         ? `⏳ Found ${job.found} websites → Researching ${job.done}/${job.found} → Saved ${job.kept}, Skipped ${job.skipped} · ${job.elapsedSec || 0}s — please wait, everything is automatic`
-        : `⏳ ${job.stage || 'Searching...'} · ${job.elapsedSec || 0}s — please wait, everything is automatic`;
+        : `⏳ ${job.stage || 'Searching...'} · ${job.elapsedSec || 0}s — please wait, everything is automatic`) +
+        (stageLines && stageLines !== job.stage ? '\n' + stageLines : '');
+      refreshKeyStatus();
       if(job.finished){
         if(job.error){
           $('findProgressText').textContent = '❌ ' + job.error;
         } else {
-          $('findProgressText').textContent = `✅ Finished in ${job.elapsedSec}s — nothing else to press.`;
+          $('findProgressText').textContent = `✅ Finished in ${job.elapsedSec}s · API calls used in this search: ${job.aiCalls ?? 0} — nothing else to press.`;
           $('findSummary').style.display = 'block';
           $('findSummary').innerHTML =
             `<b style="font-size:17px">✅ Done! Found ${job.found} websites → Researched ${job.researched} → Saved ${job.kept} to your Business List, Skipped ${job.skipped}.</b><br>` +

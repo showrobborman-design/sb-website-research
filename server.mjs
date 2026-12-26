@@ -1,4 +1,4 @@
-// SB Website Research v1.6 - local PC app (original code)
+// SB Website Research v1.7 - local PC app (original code)
 // Collects public business details from websites the user provides or finds
 // by niche + location. It does not create accounts or Pages and does not
 // auto-fill any external form.
@@ -7,12 +7,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const DATA_FILE = path.join(HERE, 'data.json');
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
-const APP_UA = 'SB-Website-Research/1.6 (local business research tool)';
+const APP_UA = 'SB-Website-Research/1.7 (local business research tool)';
 
 const FIELDS = ['businessName','legalName','email','phone','street','city','state','zip','country'];
 const GATE_FIELDS = ['businessName','legalName','email','phone','street','city','state','zip'];
@@ -300,7 +301,6 @@ function extractDetails(text, html) {
 function mergeMissing(target, src) { for (const f of FIELDS) if (!target[f] && src[f]) target[f] = src[f]; }
 
 // ---------------- Optional AI fill, 5 slots with rotation ----------------
-const keyCooldownUntil = new Map();
 let aiInFlight = 0;
 const aiWaiters = [];
 async function aiSlot() {
@@ -313,13 +313,150 @@ function aiRelease() {
   const next = aiWaiters.shift();
   if (next) next();
 }
-async function aiFill(details, pageText, apiKeys) {
-  const keys = (Array.isArray(apiKeys) ? apiKeys : [apiKeys]).map(k => String(k || '').trim()).filter(Boolean).slice(0, 5);
+
+// ---------------- API Key status + usage (v1.7) ----------------
+// Per-slot live status and the software's OWN usage count, kept across
+// restarts in key-usage.json. Only a one-way fingerprint of each key is
+// stored - never the key itself. Honest limit: Google does not report how
+// much quota is left for an API Key, so no "remaining quota" number is
+// shown anywhere; this is requests/success/fail counted by this software
+// (AI Search, AI fill and Test) plus the last answer Google gave.
+const KEY_USAGE_FILE = path.join(HERE, 'key-usage.json');
+const UPDATE_PASSPHRASE = '49c97ee09cbed793a5970c46642917f34bb7f96ea58db207'; // decrypts the public update package only
+function normalizeKeys(apiKeys) {
+  const arr = Array.isArray(apiKeys) ? apiKeys : [apiKeys];
+  return [0,1,2,3,4].map(i => String(arr[i] || '').trim());
+}
+function keyFingerprint(key) {
+  return crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 16);
+}
+function todayKey() {
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+function loadKeyUsage() {
+  try { const d = JSON.parse(fs.readFileSync(KEY_USAGE_FILE, 'utf8')); return { slots: d.slots || {} }; }
+  catch { return { slots: {} }; }
+}
+function saveKeyUsage(d) {
+  try { fs.writeFileSync(KEY_USAGE_FILE, JSON.stringify(d, null, 2), { mode: 0o600 }); } catch { /* non-fatal */ }
+}
+function slotRecord(d, slot, key) {
+  const fp = keyFingerprint(key);
+  let rec = d.slots[slot];
+  if (!rec || rec.fp !== fp) { // key changed in this slot: fresh count for the new key
+    rec = { fp, days: {}, last: null };
+    d.slots[slot] = rec;
+  }
+  return rec;
+}
+function dayCounts(rec) {
+  const t = todayKey();
+  if (!rec.days[t]) rec.days[t] = { requests: 0, success: 0, fail: 0, limit: 0 };
+  // keep only the last 31 days so the file never grows heavy
+  for (const k of Object.keys(rec.days)) if (k < new Date(Date.now() - 31*864e5).toISOString().slice(0,10)) delete rec.days[k];
+  return rec.days[t];
+}
+function recordKeyStart(slot, key) {
+  if (!slot || !key) return;
+  const d = loadKeyUsage();
+  dayCounts(slotRecord(d, slot, key)).requests++;
+  saveKeyUsage(d);
+}
+function recordKeyResult(slot, key, r, purpose) {
+  if (!slot || !key) return;
+  const d = loadKeyUsage();
+  const rec = slotRecord(d, slot, key);
+  const c = dayCounts(rec);
+  let state, cooldownUntil = 0;
+  if (r.ok) { c.success++; state = 'working'; }
+  else {
+    c.fail++;
+    if (r.status === 429) {
+      c.limit++; state = 'limit';
+      cooldownUntil = Date.now() + Math.max(30, r.retryAfterSec || 600) * 1000;
+    } else {
+      state = 'error';
+      if (r.status === 403) cooldownUntil = Date.now() + 600 * 1000;
+    }
+  }
+  rec.last = { state, http: r.status || 0, model: r.model || '', purpose,
+    message: r.ok ? 'Working' : (r.status === 0 ? r.message : classifyAiError(r.status, r.message)),
+    at: new Date().toISOString(), cooldownUntil };
+  saveKeyUsage(d);
+}
+function cooldownLeftMs(slot, key) {
+  if (!key) return 0;
+  const rec = loadKeyUsage().slots[slot];
+  if (!rec || rec.fp !== keyFingerprint(key) || !rec.last) return 0;
+  return Math.max(0, (rec.last.cooldownUntil || 0) - Date.now());
+}
+function fmtWait(ms) {
+  const sec = Math.ceil(ms / 1000);
+  if (sec < 60) return sec + 's';
+  return Math.floor(sec/60) + 'm ' + String(sec%60).padStart(2,'0') + 's';
+}
+function totalAiRequests() {
+  const d = loadKeyUsage(); let n = 0;
+  for (const rec of Object.values(d.slots)) n += (rec.days?.[todayKey()]?.requests || 0);
+  return n;
+}
+// Quota saving (v1.7): repeat AI Search / gap-fill results are cached on
+// this PC, so the same search does not spend API quota again.
+const AI_CACHE_FILE = path.join(HERE, 'ai-cache.json');
+function loadAiCache() { try { return JSON.parse(fs.readFileSync(AI_CACHE_FILE,'utf8')); } catch { return {}; } }
+function saveAiCache(c) { try { fs.writeFileSync(AI_CACHE_FILE, JSON.stringify(c), { mode: 0o600 }); } catch {} }
+function cacheGet(kind, key, ttlMs) {
+  const e = loadAiCache()[kind + ':' + key];
+  return e && Date.now() - e.at < ttlMs ? e.value : null;
+}
+function cachePut(kind, key, value) {
+  const c = loadAiCache();
+  c[kind + ':' + key] = { at: Date.now(), value };
+  const keys = Object.keys(c);
+  if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete c[k];
+  saveAiCache(c);
+}
+function keyStatuses(apiKeys) {
+  const keys = normalizeKeys(apiKeys);
+  const d = loadKeyUsage();
+  return keys.map((key, i) => {
+    const slot = i + 1;
+    if (!key) return { slot, state: 'empty', label: 'Empty', counts: { requests:0, success:0, fail:0, limit:0 } };
+    const rec = d.slots[slot];
+    if (!rec || rec.fp !== keyFingerprint(key) || !rec.last)
+      return { slot, state: 'not-tested', label: 'Not tested yet', counts: { requests:0, success:0, fail:0, limit:0 } };
+    const counts = rec.days[todayKey()] || { requests:0, success:0, fail:0, limit:0 };
+    const left = Math.max(0, (rec.last.cooldownUntil || 0) - Date.now());
+    let state = rec.last.state, label;
+    if (state === 'working') label = 'Working';
+    else if (state === 'limit') label = left > 0 ? 'Limit finished (HTTP 429) - cooldown ' + fmtWait(left) : 'Limit finished (HTTP 429) - you can try again now';
+    else if (left > 0) { state = 'cooldown'; label = 'Cooldown ' + fmtWait(left) + ' - ' + rec.last.message; }
+    else label = 'Error' + (rec.last.http ? ' (HTTP ' + rec.last.http + ')' : '') + ' - ' + rec.last.message;
+    return { slot, state, label, counts, model: rec.last.model || '',
+      lastAt: rec.last.at, cooldownUntil: rec.last.cooldownUntil || 0, http: rec.last.http || 0 };
+  });
+}
+
+async function aiFill(details, pageText, apiKeys, maxMissing = 99) {
+  const keys = normalizeKeys(apiKeys);
   const attempts = [];
   const missing = FIELDS.filter(f => !details[f]);
-  if (!missing.length || !keys.length) return { attempts, slotUsed: null };
+  if (!missing.length || !keys.some(Boolean)) return { attempts, slotUsed: null };
+  // Quota saving: in Find Businesses, a website missing many gate fields
+  // will be skipped anyway - do not spend an AI call trying to rescue it.
+  if (missing.length > maxMissing) return { attempts, slotUsed: null, skippedQuota: true };
+  const fillCacheKey = crypto.createHash('sha256')
+    .update(missing.join(',') + '|' + pageText.slice(0, 4000)).digest('hex').slice(0, 24);
+  const cachedFill = cacheGet('fill', fillCacheKey, 7 * 864e5);
+  if (cachedFill) {
+    for (const f of missing) if (cachedFill[f]) details[f] = cachedFill[f];
+    return { attempts, slotUsed: null, cached: true };
+  }
   await aiSlot();
-  try { return await aiFillInner(details, pageText, keys, missing, attempts); }
+  try { const r = await aiFillInner(details, pageText, keys, missing, attempts);
+    if (r.slotUsed) cachePut('fill', fillCacheKey, Object.fromEntries(missing.map(f => [f, details[f] || ''])));
+    return r; }
   finally { aiRelease(); }
 }
 
@@ -379,6 +516,19 @@ function aiUrlFor(model) {
   if (tpl) return tpl.includes('{model}') ? tpl.replaceAll('{model}', model) : tpl;
   return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 }
+function retryAfterSec(res, text) {
+  const h = Number(res.headers?.get?.('retry-after'));
+  if (h > 0) return h;
+  try {
+    const details = JSON.parse(text)?.error?.details || [];
+    for (const d of details) {
+      const m = String(d.retryDelay || '').match(/([0-9.]+)s/);
+      if (m) return Math.ceil(Number(m[1]));
+    }
+  } catch { /* none */ }
+  const m = String(text || '').match(/retry in ([0-9.]+)s/i);
+  return m ? Math.ceil(Number(m[1])) : 0;
+}
 function providerMessage(status, text, key) {
   let msg = '';
   try { msg = JSON.parse(text)?.error?.message || ''; } catch { msg = String(text || ''); }
@@ -390,8 +540,28 @@ function providerMessage(status, text, key) {
 // available to this key) and on 400 tool-unsupported errors. Other errors
 // (wrong key, limit, restriction) stop immediately - another model would
 // fail the same way. Returns {ok, status, data, model, message, tried}.
-async function callGemini(key, body, purpose = 'fill', timeoutMs = 30000) {
-  const discovered = await discoverModels(key);
+const slotChains = new Map();
+async function callGemini(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0) {
+  // One call per slot at a time: parallel workers cannot all hit a slot
+  // before its limit/cooldown is recorded (that wasted quota).
+  if (slot) {
+    let release;
+    const prev = slotChains.get(slot) || Promise.resolve();
+    const cur = new Promise(r => release = r);
+    slotChains.set(slot, prev.then(() => cur));
+    await prev;
+    try { return await callGeminiInner(key, body, purpose, timeoutMs, slot); }
+    finally { release(); }
+  }
+  return callGeminiInner(key, body, purpose, timeoutMs, slot);
+}
+async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0) {
+  if (slot && cooldownLeftMs(slot, key) > 0)
+    return { ok: false, status: 429, model: '', tried: [], cooldownSkip: true,
+      message: 'Slot ' + slot + ' is on cooldown - skipped without spending quota.' };
+  recordKeyStart(slot, key);
+  const finish = r => { recordKeyResult(slot, key, r, purpose); return r; };
+  const discovered = rememberedModel ? [] : await discoverModels(key); // quota saving: remembered working model first, no extra lookup
   const chain = [...new Set([rememberedModel, ...(STATIC_MODELS[purpose] || STATIC_MODELS.fill), ...discovered].filter(Boolean))];
   const tried = [];
   let last = { ok:false, status:0, message:'', model:'' };
@@ -405,23 +575,23 @@ async function callGemini(key, body, purpose = 'fill', timeoutMs = 30000) {
       }, timeoutMs);
       text = await res.text();
     } catch (e) {
-      return { ok:false, status:0, model, tried, message:'Network problem - could not reach the API (' + String(e.message || e) + '). Check your internet connection.' };
+      return finish({ ok:false, status:0, model, tried, message:'Network problem - could not reach the API (' + String(e.message || e) + '). Check your internet connection.' });
     }
     if (res.ok) {
       let data = {};
       try { data = JSON.parse(text); } catch { /* keep empty */ }
       rememberModel(model);
-      return { ok:true, status:res.status, data, model, tried };
+      return finish({ ok:true, status:res.status, data, model, tried });
     }
     const msg = providerMessage(res.status, text, key);
     tried.push(`${model}: HTTP ${res.status}${msg ? ' - ' + msg : ''}`);
-    last = { ok:false, status:res.status, model, message:msg, tried };
+    last = { ok:false, status:res.status, model, message:msg, tried, retryAfterSec: retryAfterSec(res, text) };
     const modelProblem = res.status === 404 ||
       (res.status === 400 && /google_search|grounding|tool|not supported|not found/i.test(msg));
-    if (!modelProblem) return last;
+    if (!modelProblem) return finish(last);
     // else: this model is retired/unavailable for this key - try the next one
   }
-  return last;
+  return finish(last);
 }
 
 async function aiFillInner(details, pageText, keys, missing, attempts) {
@@ -429,14 +599,14 @@ async function aiFillInner(details, pageText, keys, missing, attempts) {
     `Return a strict JSON object with those keys, empty string when absent. Do not invent anything.\n\nTEXT:\n${pageText.slice(0, 12000)}`;
   for (let slot = 0; slot < keys.length; slot++) {
     const key = keys[slot];
-    if ((keyCooldownUntil.get(key) || 0) > Date.now()) { attempts.push({ slot: slot + 1, status: 'cooldown' }); continue; }
+    if (!key) continue;
+    if (cooldownLeftMs(slot + 1, key) > 0) { attempts.push({ slot: slot + 1, status: 'cooldown' }); continue; }
     const r = await callGemini(key, {
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: 'application/json' },
-    }, 'fill', 30000);
+    }, 'fill', 30000, slot + 1);
     if (!r.ok) {
       attempts.push({ slot: slot + 1, status: `HTTP ${r.status}`, model: r.model, message: r.message, tried: r.tried });
-      if (r.status === 429 || r.status === 403) keyCooldownUntil.set(key, Date.now() + 10 * 60 * 1000);
       continue;
     }
     try {
@@ -475,11 +645,11 @@ function classifyAiError(status, bodyText) {
     return 'Provider server error (HTTP ' + status + '). Try again in a few minutes.';
   return 'Request failed (HTTP ' + status + ')' + (bodyText ? ': ' + String(bodyText).slice(0, 180) : '');
 }
-async function testApiKey(key) {
+async function testApiKey(key, slot = 0) {
   const r = await callGemini(key, {
     contents: [{ parts: [{ text: 'Reply with the single word: OK' }] }],
     generationConfig: { maxOutputTokens: 64 },
-  }, 'test', 30000);
+  }, 'test', 30000, slot);
   if (r.ok) return { ok: true, model: r.model,
     message: 'Working - this API Key is valid (model: ' + r.model + ').' +
       (r.tried.length ? ' Note: ' + r.tried.join('; ') + ' - the software switched model automatically.' : '') };
@@ -514,7 +684,7 @@ async function researchSite(rawUrl, apiKeys, seed = {}) {
     if (!details[f] && seed[f]) details[f] = seed[f];
   }
   if (seed.country && !details.country) details.country = seed.country === 'USA' ? 'United States' : seed.country;
-  const ai = await aiFill(details, allText, apiKeys);
+  const ai = await aiFill(details, allText, apiKeys, seed.aiFillMaxMissing ?? 99);
   if (seed.country) details.country = seed.country === 'USA' ? 'United States' : seed.country;
   const missing = FIELDS.filter(f => !details[f]);
   return {
@@ -804,29 +974,49 @@ async function findWebSearch(niche, location, limit, onStage, country = 'USA') {
 // directory/social sites are dropped. The same research + quality gate then
 // runs on the verified websites, exactly like every other source.
 async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, country = 'USA') {
-  const keys = (Array.isArray(apiKeys) ? apiKeys : []).map(k => String(k || '').trim()).filter(Boolean).slice(0, 5);
-  if (!keys.length) {
+  const cacheKey = crypto.createHash('sha256')
+    .update([niche, location, country, limit].join('|').toLowerCase()).digest('hex').slice(0, 24);
+  const cached = cacheGet('search', cacheKey, 24 * 3600e3);
+  if (cached && cached.length) {
+    onStage(`AI Search: using saved result for this exact search (24h cache) - 0 API calls spent. Change niche/location/count for a fresh search.`);
+    return cached;
+  }
+  const keys = normalizeKeys(apiKeys);
+  if (!keys.some(Boolean)) {
     throw new Error('AI Search needs an API Key. Paste at least one key in AI Settings (5 slots), or choose Web Search (Free) / Free Source.');
   }
   const prompt = `Find businesses: list up to ${limit} real ${niche} businesses located in ${location}, ${country} that have their own official website. ` +
-    `Use Google Search to verify each one. Return ONLY a JSON array, no other text, in this shape: ` +
+    `Use Google Search to verify each one. Return as many as you can, up to ${limit}, in this one reply. Return ONLY a JSON array, no other text, in this shape: ` +
     `[{"businessName":"...","website":"https://..."}]. ` +
     `Only official business websites - no Yelp, TripAdvisor, Facebook, Instagram, directories or delivery sites. ` +
     `Never invent a website address; if unsure, leave the business out.`;
   const failures = [];
+  const nextSlot = from => { for (let j = from + 1; j < keys.length; j++) if (keys[j]) return j + 1; return 0; };
   for (let slot = 0; slot < keys.length; slot++) {
     const key = keys[slot];
-    if ((keyCooldownUntil.get(key) || 0) > Date.now()) { failures.push(`API Key ${slot + 1}: cooling down after hitting its limit - wait about 10 minutes or use another slot`); continue; }
+    if (!key) continue;
+    const left = cooldownLeftMs(slot + 1, key);
+    if (left > 0) {
+      failures.push(`API Key ${slot + 1}: limit finished, cooling down - try again in ${fmtWait(left)}`);
+      const nx = nextSlot(slot);
+      onStage(`🔴 API Key slot ${slot + 1} is on cooldown (${fmtWait(left)} left)` + (nx ? ` - trying slot ${nx}...` : ''));
+      continue;
+    }
     try {
       onStage(`AI Search with API Key slot ${slot + 1}...`);
       const r = await callGemini(key, {
         contents: [{ parts: [{ text: prompt }] }],
         tools: [{ google_search: {} }],
-      }, 'search', 90000);
+      }, 'search', 90000, slot + 1);
       if (!r.ok) {
         failures.push(`API Key ${slot + 1}: ${r.status === 0 ? r.message : classifyAiError(r.status, r.message)}` +
           (r.tried.length > 1 ? ' Models tried: ' + r.tried.join('; ') : ''));
-        if (r.status === 429 || r.status === 403) keyCooldownUntil.set(key, Date.now() + 10 * 60 * 1000);
+        const nx = nextSlot(slot);
+        const wait = cooldownLeftMs(slot + 1, key);
+        onStage((r.status === 429
+          ? `🔴 API Key slot ${slot + 1}: limit finished (HTTP 429)` + (wait > 0 ? `, cooldown ${fmtWait(wait)}` : '')
+          : `🔴 API Key slot ${slot + 1}: error (HTTP ${r.status})`) +
+          (nx ? ` - trying slot ${nx} automatically...` : ' - no more slots to try'));
         continue;
       }
       onStage(`AI Search answered with model ${r.model}. Verifying websites...`);
@@ -865,14 +1055,16 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
           onSkip({ website: c.website, reason: 'Dropped before research - website could not be verified (' + String(e.message || e) + ')' });
         }
       }
-      if (verified.length) return verified;
+      if (verified.length) { cachePut('search', cacheKey, verified); return verified; }
       failures.push(`API Key ${slot + 1}: websites returned could not be verified (wrong/invented links are dropped)`);
     } catch (e) {
       failures.push(`API Key ${slot + 1}: network problem (${String(e.message || e)}) - check your internet connection`);
     }
   }
-  throw new Error('AI Search could not collect websites. Reason: ' + failures.join(' | ') +
-    ' What to do: press Test beside each API Key in AI Settings to see which keys work, fix or replace bad keys, or choose Web Search (Free) - it needs no key.');
+  const waits = keys.map((k, i) => k ? cooldownLeftMs(i + 1, k) : 0).filter(w => w > 0);
+  const retryNote = waits.length ? ` Earliest retry: in ${fmtWait(Math.min(...waits))} (when the first cooldown ends).` : '';
+  throw new Error('AI Search could not collect websites. Reason: ' + failures.join(' | ') + '.' + retryNote +
+    ' What to do: look at the red status under each API Key in AI Settings, press Test to re-check a key, add another key in an empty slot, or choose Web Search (Free) - it needs no key.');
 }
 
 // ---------------- Jobs ----------------
@@ -880,7 +1072,7 @@ const jobs = new Map();
 function newJob(kind, total) {
   const id = Math.random().toString(36).slice(2, 10);
   const job = { id, kind, total, done: 0, finished: false, results: [], stage: '',
-    found: 0, researched: 0, kept: 0, skipped: 0, skipReasons: [], error: '',
+    found: 0, researched: 0, kept: 0, skipped: 0, skipReasons: [], error: '', stageLog: [],
     startedAt: Date.now(), elapsedSec: 0 };
   jobs.set(id, job);
   return job;
@@ -910,8 +1102,9 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
   try {
     const sourceNames = { google: 'Google Places API', free: 'Free Source (OpenStreetMap)',
       web: 'Web Search (Free)', ai: 'AI Search (API Keys)' };
-    job.stage = 'Searching ' + (sourceNames[source] || source) + '...';
-    const onStage = s => { job.stage = s; };
+    const aiCallsAtStart = totalAiRequests(); job.aiCalls = 0;
+  job.stage = 'Searching ' + (sourceNames[source] || source) + '...';
+    const onStage = s => { job.stage = s; job.aiCalls = totalAiRequests() - aiCallsAtStart; if (job.stageLog[job.stageLog.length-1] !== s) job.stageLog.push(s); };
     const onSkip = s => { job.skipped++; job.skipReasons.push(s); };
     const candidates = source === 'google' ? await findGoogle(niche, location, limit, googleKey, onStage, country)
       : source === 'web' ? await findWebSearch(niche, location, limit, onStage, country)
@@ -938,7 +1131,7 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
         existing.add(key);
         try {
           const row = await researchSite(c.website, apiKeys,
-            { ...c.seed, city: c.seed?.city || (country === 'Bangladesh' ? location : ''), source: sourceNames[source] || source, niche, searchLocation: location, country });
+            { ...c.seed, aiFillMaxMissing: 3, city: c.seed?.city || (country === 'Bangladesh' ? location : ''), source: sourceNames[source] || source, niche, searchLocation: location, country });
           job.researched++;
           const missingGate = gateFieldsFor(country).filter(f => !row[f]);
           if (missingGate.length) {
@@ -964,7 +1157,8 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
       saveData(data);
     }
     job.results = keptRows;
-    job.stage = `Done. Found ${job.found}, researched ${job.researched}, kept ${job.kept}, skipped ${job.skipped}.`;
+    job.aiCalls = totalAiRequests() - aiCallsAtStart;
+    job.stage = `Done. Found ${job.found}, researched ${job.researched}, kept ${job.kept}, skipped ${job.skipped}. API calls used in this search: ${job.aiCalls}.`;
   } catch (e) {
     job.error = String(e.message || e);
     job.stage = job.error;
@@ -1098,9 +1292,14 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const key = String(body.key || '').trim();
       if (!key) return sendJson(res, 400, { ok: false, message: 'No API Key in this slot. Paste a key first, then press Test.' });
-      return sendJson(res, 200, await testApiKey(key));
+      const slot = Math.min(5, Math.max(1, Number(body.slot) || 1));
+      return sendJson(res, 200, await testApiKey(key, slot));
     }
 
+    if (u.pathname === '/api/key-status' && req.method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { slots: keyStatuses(body.apiKeys) });
+    }
     if (u.pathname === '/api/pdf-editor/start' && req.method === 'POST') {
       const body = await readBody(req);
       const keys = (Array.isArray(body.apiKeys) ? body.apiKeys : []).map(k => String(k || '').trim()).slice(0, 5);
@@ -1126,7 +1325,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (u.pathname === '/api/check-update' && req.method === 'POST') {
-      let local = { version: '1.6.0' };
+      // Update hosting (v1.7): the source repo is private, so an
+      // unauthenticated fetch from this PC cannot read it (that was the
+      // real cause of "Could not check for update" - not the internet).
+      // Only a tiny version file + an ENCRYPTED update ZIP live in a
+      // public updates repo; the source itself stays private and the
+      // ZIP cannot be read without the passphrase built into this app.
+      let local = { version: '1.7.0' };
       try { local = JSON.parse(fs.readFileSync(path.join(HERE,'version.json'),'utf8')); } catch {}
       try {
         const r = await fetch(local.update_url, { signal: AbortSignal.timeout(10000) });
@@ -1138,7 +1343,9 @@ const server = http.createServer(async (req, res) => {
           updateAvailable: newer, zipUrl: remote.zip_url || local.zip_url || '' });
       } catch(e) {
         return sendJson(res, 200, { ok:false, current: local.version,
-          message: 'Could not check for updates (' + String(e.message||e) + '). If the GitHub repo is private, the update check needs the repo update file to be reachable.' });
+          message: 'Could not check for updates: the update file could not be downloaded (' + String(e.message||e) + '). ' +
+            'This is usually not your internet - the update hosting may not be published yet. ' +
+            'You can still update manually: download the newest ZIP and extract it over this folder (keep data.json).' });
       }
     }
     if (u.pathname === '/api/apply-update' && req.method === 'POST') {
@@ -1148,7 +1355,14 @@ const server = http.createServer(async (req, res) => {
       try {
         const r = await fetch(zipUrl, { signal: AbortSignal.timeout(120000) });
         if (!r.ok) throw new Error('Download failed HTTP ' + r.status);
-        const buf = Buffer.from(await r.arrayBuffer());
+        let buf = Buffer.from(await r.arrayBuffer());
+        if (zipUrl.endsWith('.enc')) {
+          // AES-256-GCM package: [12-byte IV][16-byte tag][ciphertext]
+          const key = crypto.createHash('sha256').update(UPDATE_PASSPHRASE).digest();
+          const decipher = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
+          decipher.setAuthTag(buf.subarray(12, 28));
+          buf = Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]);
+        }
         const stamp = new Date().toISOString().replace(/[:.]/g,'-');
         const backupDir = path.join(HERE, 'backup-' + stamp);
         fs.mkdirSync(backupDir, { recursive:true });
@@ -1175,7 +1389,7 @@ const server = http.createServer(async (req, res) => {
         if (!fs.existsSync(path.join(src,'server.mjs'))) {
           for (const d of fs.readdirSync(tmpDir)) if (fs.existsSync(path.join(tmpDir,d,'server.mjs'))) { src = path.join(tmpDir,d); break; }
         }
-        const preserve = new Set(['data.json','.shared-api-keys.json','.update.zip','.update-tmp']);
+        const preserve = new Set(['data.json','.shared-api-keys.json','key-usage.json','ai-cache.json','model-pref.json','.update.zip','.update-tmp']);
         for (const entry of fs.readdirSync(src)) {
           if (preserve.has(entry) || entry.startsWith('backup-')) continue;
           if (entry === 'pdf-editor') {
@@ -1219,5 +1433,5 @@ const startupClean = cleanTemp(false);
 if (startupClean.freedBytes > 0)
   console.log(`Temp auto-clean: freed ${(startupClean.freedBytes / 1048576).toFixed(1)} MB of old temp files.`);
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`SB Website Research v1.6 is running: http://127.0.0.1:${PORT}`);
+  console.log(`SB Website Research v1.7 is running: http://127.0.0.1:${PORT}`);
 });

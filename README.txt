@@ -1,4 +1,4 @@
-SB Website Research v1.6 - How to use
+SB Website Research v1.7 - How to use
 ======================================
 
 HOW IT WORKS / WHAT YOU NEED
@@ -226,3 +226,40 @@ TEMP AUTO-CLEAN (new in v1.6)
   button if you want to clean immediately.
 - NEVER deleted: your business list (data.json), your API Keys,
   and your saved Excel/PDF files.
+
+
+API KEY STATUS, USAGE COUNT + QUOTA SAVING (new in v1.7)
+--------------------------------------------------------
+- Under every API Key slot you now see a live status:
+  green dot = Working, yellow = Cooldown (with countdown),
+  red = Limit finished (HTTP 429) or Error (with the reason),
+  grey = Empty or Not tested yet.
+- Under the status: today's count for that slot - requests,
+  success, failed, limit. The count is kept after restart
+  (key-usage.json; it stores only a fingerprint, never the key).
+- Honest limit: Google does not tell how much quota is left for
+  an API Key, so no remaining-quota number can be shown. The
+  count is this software's own AI requests (AI Search, AI
+  gap-fill, Test) and the colour is Google's last answer.
+- During AI Search the progress shows which slot is being used.
+  If a slot's limit finishes you see a red line and the next
+  slot is tried automatically. If every slot is limited, it
+  tells you when the earliest retry is possible.
+- Quota saving: the same AI Search (same niche + location +
+  country + count) is served from a 24-hour saved result with
+  0 API calls - change any of those for a fresh search.
+  Websites missing many required fields no longer spend a
+  gap-fill call (they would be skipped anyway). The working
+  model is remembered, so no model-lookup call is repeated.
+  One call per slot runs at a time, so parallel workers cannot
+  all hit a limited slot before its cooldown is recorded.
+- The finished message shows "API calls used in this search".
+
+PDF SAVE FIX (v1.7)
+-------------------
+- Save in the local PDF Editor makes NO AI/API call, so an
+  exhausted API quota can never block saving. Edits that need
+  no AI always save.
+- Save now has a timeout with a clear English error and a
+  retry instruction, instead of sitting on "Saving..." forever.
+  The button shows the elapsed seconds while saving.

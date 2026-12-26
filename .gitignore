@@ -19,3 +19,5 @@ temp/
 model-pref.json
 pdf-editor/.appwindow/
 pdf-editor/.github-token
+key-usage.json
+ai-cache.json

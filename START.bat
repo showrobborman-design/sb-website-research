@@ -1,5 +1,5 @@
 @echo off
-title SB Website Research v1.6
+title SB Website Research v1.7
 cd /d %~dp0
 where node >nul 2>nul
 if errorlevel 1 (
@@ -21,7 +21,7 @@ if errorlevel 1 (
     pdf-editor\venv\Scripts\python.exe -m pip install -r pdf-editor\requirements.txt
   )
 )
-echo SB Website Research v1.6 is starting...
+echo SB Website Research v1.7 is starting...
 echo Keep this window open while you use the software.
 start "" http://127.0.0.1:8791
 node server.mjs

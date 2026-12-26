@@ -2973,11 +2973,22 @@ function setPage(p){
 }
 async function save(){
  const edits={};document.querySelectorAll('#fields input').forEach(i=>edits[i.dataset.id]=i.value);
- const btn=document.getElementById('savebtn');btn.disabled=true;btn.textContent='Saving…';
- const res=await fetch('api/save',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({job:S.job,edits,photos:photoEdits})});
- const r=await res.json();btn.disabled=false;btn.textContent='Save';
- if(r.error){alert(r.error);return}
+ const btn=document.getElementById('savebtn');btn.disabled=true;
+ const t0=Date.now();btn.textContent='Saving… 0s';
+ const tick=setInterval(()=>{btn.textContent='Saving… '+Math.round((Date.now()-t0)/1000)+'s';},1000);
+ let r;
+ try{
+  const ctl=new AbortController();const killer=setTimeout(()=>ctl.abort(),120000);
+  const res=await fetch('api/save',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({job:S.job,edits,photos:photoEdits}),signal:ctl.signal});
+  clearTimeout(killer);
+  r=await res.json().catch(()=>({error:'Save failed: the editor gave an unreadable reply. Press Save again to retry.'}));
+ }catch(e){
+  r={error:(e.name==='AbortError'
+    ? 'Save timed out after 120 seconds. Your edits are still here - press Save again to retry. If it keeps timing out, the PDF may be very large or damaged; try a smaller copy.'
+    : 'Save failed: could not reach the editor ('+e.message+'). Press Save again to retry.')};
+ }finally{clearInterval(tick);btn.disabled=false;btn.textContent='Save';}
+ if(r.error){document.getElementById('msg').innerHTML='❌ '+r.error;alert(r.error);return}
  document.getElementById('step').textContent='Step 3 / 3';
  document.getElementById('msg').innerHTML=
   `✅ Saved.`+
@@ -3457,12 +3468,31 @@ class H(BaseHTTPRequestHandler):
                     return
                 out_name = display_name(job["name"])  # download-e hubehu asol file-er nam, -edited jog hobe na
                 out = PROJECTS / f"{job_id}-output.pdf"  # disk-e sudhu job-id nam (bhitore), download nam alada
-                changed = save_pdf(job["src"], job["fields"], data.get("edits", {}), str(out),
-                                   photos=job.get("photos") or [],
-                                   photo_edits=data.get("photos") or {})
-                if not out.is_file():
-                    self.send_json({"error": "Saved file was not created. Try again."}, 500)
+                tmp_out = PROJECTS / f"{job_id}-output.tmp.pdf"
+                # Save never calls the AI/API, so an exhausted quota cannot
+                # block it. It runs with a hard timeout so the page can
+                # never sit on "Saving..." forever.
+                import concurrent.futures as _cf
+                _timeout = float(os.environ.get("SB_PDF_SAVE_TIMEOUT", "110"))
+                try:
+                    with _cf.ThreadPoolExecutor(max_workers=1) as _ex:
+                        changed = _ex.submit(
+                            save_pdf, job["src"], job["fields"],
+                            data.get("edits", {}), str(tmp_out),
+                            photos=job.get("photos") or [],
+                            photo_edits=data.get("photos") or {},
+                        ).result(timeout=_timeout)
+                except _cf.TimeoutError:
+                    self.send_json({"error": "Save timed out. Your edits are still in the page - press Save again to retry. "
+                                             "If it keeps timing out, the PDF may be very large or damaged; try a smaller copy."}, 504)
                     return
+                except Exception as _e:
+                    self.send_json({"error": "Save failed: " + str(_e)[:200] + " - press Save again to retry."}, 500)
+                    return
+                if not tmp_out.is_file():
+                    self.send_json({"error": "Saved file was not created. Press Save again to retry."}, 500)
+                    return
+                tmp_out.replace(out)
                 job["out_name"] = out_name
                 saved_to = "" if WEB_MODE else copy_to_downloads(out, out_name)
                 self.send_json({"changed": changed, "url": f"download/{job_id}",
