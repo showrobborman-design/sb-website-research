@@ -1,4 +1,4 @@
-// SB Website Research v1.7 - local PC app (original code)
+// SB Website Research v1.8 - local PC app (original code)
 // Collects public business details from websites the user provides or finds
 // by niche + location. It does not create accounts or Pages and does not
 // auto-fill any external form.
@@ -13,7 +13,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const DATA_FILE = path.join(HERE, 'data.json');
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
-const APP_UA = 'SB-Website-Research/1.7 (local business research tool)';
+const APP_UA = 'SB-Website-Research/1.8 (local business research tool)';
+const APP_VERSION = '1.8.0';
 
 const FIELDS = ['businessName','legalName','email','phone','street','city','state','zip','country'];
 const GATE_FIELDS = ['businessName','legalName','email','phone','street','city','state','zip'];
@@ -373,10 +374,10 @@ function recordKeyResult(slot, key, r, purpose) {
     c.fail++;
     if (r.status === 429) {
       c.limit++; state = 'limit';
-      cooldownUntil = Date.now() + Math.max(30, r.retryAfterSec || 600) * 1000;
+      cooldownUntil = Date.now() + Math.max(15, Math.min(r.retryAfterSec || 60, 900)) * 1000; // Google retry hint if given, else a short 60s - never a blind 10 minutes
     } else {
       state = 'error';
-      if (r.status === 403) cooldownUntil = Date.now() + 600 * 1000;
+      if (r.status === 403) cooldownUntil = Date.now() + 120 * 1000;
     }
   }
   rec.last = { state, http: r.status || 0, model: r.model || '', purpose,
@@ -416,15 +417,29 @@ function cachePut(kind, key, value) {
   if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete c[k];
   saveAiCache(c);
 }
+const DAILY_METER_REF = 100; // software meter reference only - NOT Google quota (Google does not report remaining quota)
+function meterFor(state, counts, cooldownLeft) {
+  let used;
+  if (state === 'limit' && cooldownLeft > 0) used = 100;
+  else used = Math.min(100, Math.round((counts.requests || 0) / DAILY_METER_REF * 100));
+  return { usedPercent: used, leftPercent: 100 - used, reference: DAILY_METER_REF };
+}
+function clearCooldown(slot, key) {
+  if (!slot || !key) return;
+  const d = loadKeyUsage();
+  const rec = slotRecord(d, slot, key); // fresh record if the key changed
+  if (rec.last) rec.last.cooldownUntil = 0;
+  saveKeyUsage(d);
+}
 function keyStatuses(apiKeys) {
   const keys = normalizeKeys(apiKeys);
   const d = loadKeyUsage();
   return keys.map((key, i) => {
     const slot = i + 1;
-    if (!key) return { slot, state: 'empty', label: 'Empty', counts: { requests:0, success:0, fail:0, limit:0 } };
+    if (!key) return { slot, state: 'empty', label: 'Empty', counts: { requests:0, success:0, fail:0, limit:0 }, meter: meterFor('empty', {requests:0}, 0) };
     const rec = d.slots[slot];
     if (!rec || rec.fp !== keyFingerprint(key) || !rec.last)
-      return { slot, state: 'not-tested', label: 'Not tested yet', counts: { requests:0, success:0, fail:0, limit:0 } };
+      return { slot, state: 'not-tested', label: 'Not tested yet', counts: { requests:0, success:0, fail:0, limit:0 }, meter: meterFor('not-tested', {requests:0}, 0) };
     const counts = rec.days[todayKey()] || { requests:0, success:0, fail:0, limit:0 };
     const left = Math.max(0, (rec.last.cooldownUntil || 0) - Date.now());
     let state = rec.last.state, label;
@@ -432,7 +447,7 @@ function keyStatuses(apiKeys) {
     else if (state === 'limit') label = left > 0 ? 'Limit finished (HTTP 429) - cooldown ' + fmtWait(left) : 'Limit finished (HTTP 429) - you can try again now';
     else if (left > 0) { state = 'cooldown'; label = 'Cooldown ' + fmtWait(left) + ' - ' + rec.last.message; }
     else label = 'Error' + (rec.last.http ? ' (HTTP ' + rec.last.http + ')' : '') + ' - ' + rec.last.message;
-    return { slot, state, label, counts, model: rec.last.model || '',
+    return { slot, state, label, counts, model: rec.last.model || '', meter: meterFor(state, counts, left),
       lastAt: rec.last.at, cooldownUntil: rec.last.cooldownUntil || 0, http: rec.last.http || 0 };
   });
 }
@@ -472,11 +487,17 @@ const STATIC_MODELS = {
   search: ['gemini-3.6-flash','gemini-flash-latest','gemini-3.5-flash','gemini-3.5-flash-lite','gemini-flash-lite-latest'],
   test: ['gemini-3.5-flash-lite','gemini-flash-lite-latest','gemini-3.6-flash','gemini-flash-latest'],
 };
-let rememberedModel = '';
-try { rememberedModel = String(JSON.parse(fs.readFileSync(MODEL_PREF_FILE,'utf8')).model || ''); } catch { /* none yet */ }
-function rememberModel(model) {
-  rememberedModel = model;
-  try { fs.writeFileSync(MODEL_PREF_FILE, JSON.stringify({ model }, null, 2)); } catch { /* non-fatal */ }
+// Remembered model is PER PURPOSE (v1.8 root-cause fix): a Test success on
+// flash-lite used to be remembered globally, so AI Search then tried
+// flash-lite first - and Google Search grounding on that model/tier
+// answers HTTP 429 even for a brand-new key, so every fresh key looked
+// "limit finished" on its first search while Test said Working.
+let rememberedModels = {};
+try { const p = JSON.parse(fs.readFileSync(MODEL_PREF_FILE,'utf8'));
+  rememberedModels = p.models || (p.model ? { fill: p.model, test: p.model } : {}); } catch { /* none yet */ }
+function rememberModel(model, purpose) {
+  rememberedModels[purpose] = model;
+  try { fs.writeFileSync(MODEL_PREF_FILE, JSON.stringify({ models: rememberedModels }, null, 2)); } catch { /* non-fatal */ }
 }
 const discoveredCache = new Map(); // key -> {at, models} (memory only, key never written to disk/log)
 function modelScore(name) {
@@ -540,7 +561,7 @@ function providerMessage(status, text, key) {
 // (wrong key, limit, restriction) stop immediately - another model would
 // fail the same way. Returns {ok, status, data, model, message, tried}.
 const slotChains = new Map();
-async function callGemini(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0) {
+async function callGemini(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0, force = false) {
   // One call per slot at a time: parallel workers cannot all hit a slot
   // before its limit/cooldown is recorded (that wasted quota).
   if (slot) {
@@ -549,19 +570,22 @@ async function callGemini(key, body, purpose = 'fill', timeoutMs = 30000, slot =
     const cur = new Promise(r => release = r);
     slotChains.set(slot, prev.then(() => cur));
     await prev;
-    try { return await callGeminiInner(key, body, purpose, timeoutMs, slot); }
+    try { return await callGeminiInner(key, body, purpose, timeoutMs, slot, force); }
     finally { release(); }
   }
-  return callGeminiInner(key, body, purpose, timeoutMs, slot);
+  return callGeminiInner(key, body, purpose, timeoutMs, slot, force);
 }
-async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0) {
-  if (slot && cooldownLeftMs(slot, key) > 0)
+async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0, force = false) {
+  if (slot && !force && cooldownLeftMs(slot, key) > 0)
     return { ok: false, status: 429, model: '', tried: [], cooldownSkip: true,
       message: 'Slot ' + slot + ' is on cooldown - skipped without spending quota.' };
   recordKeyStart(slot, key);
   const finish = r => { recordKeyResult(slot, key, r, purpose); return r; };
-  const discovered = rememberedModel ? [] : await discoverModels(key); // quota saving: remembered working model first, no extra lookup
-  const chain = [...new Set([rememberedModel, ...(STATIC_MODELS[purpose] || STATIC_MODELS.fill), ...discovered].filter(Boolean))];
+  const remembered = rememberedModels[purpose] || '';
+  const discovered = remembered ? [] : await discoverModels(key);
+  let chain = [...new Set([remembered, ...(STATIC_MODELS[purpose] || STATIC_MODELS.fill), ...discovered].filter(Boolean))];
+  if (purpose === 'search') chain = chain.filter(m => !/flash-lite/.test(m)); // grounding needs a full flash model
+  if (!chain.length) chain = STATIC_MODELS.search;
   const tried = [];
   let last = { ok:false, status:0, message:'', model:'' };
   for (const model of chain) {
@@ -579,7 +603,7 @@ async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, s
     if (res.ok) {
       let data = {};
       try { data = JSON.parse(text); } catch { /* keep empty */ }
-      rememberModel(model);
+      rememberModel(model, purpose);
       return finish({ ok:true, status:res.status, data, model, tried });
     }
     const msg = providerMessage(res.status, text, key);
@@ -648,7 +672,7 @@ async function testApiKey(key, slot = 0) {
   const r = await callGemini(key, {
     contents: [{ parts: [{ text: 'Reply with the single word: OK' }] }],
     generationConfig: { maxOutputTokens: 64 },
-  }, 'test', 30000, slot);
+  }, 'test', 30000, slot, true); // Test always really checks, even during cooldown
   if (r.ok) return { ok: true, model: r.model,
     message: 'Working - this API Key is valid (model: ' + r.model + ').' +
       (r.tried.length ? ' Note: ' + r.tried.join('; ') + ' - the software switched model automatically.' : '') };
@@ -724,7 +748,7 @@ const NICHE_OSM = {
   'Jewelry Store': [['shop','jewelry']],
 };
 async function geocode(location) {
-  const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=' + encodeURIComponent(location);
+  const url = (process.env.SBWR_NOMINATIM_URL || 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=') + encodeURIComponent(location);
   const res = await fetchWithTimeout(url, { headers: { 'User-Agent': APP_UA, Accept: 'application/json' } }, 20000);
   if (!res.ok) throw new Error(`Location lookup failed (HTTP ${res.status})`);
   const rows = await res.json();
@@ -743,10 +767,10 @@ function osmSeed(tags) {
     country: tags['addr:country'] === 'US' ? 'United States' : tags['addr:country'] === 'BD' ? 'Bangladesh' : (tags['addr:country'] || ''),
   };
 }
-async function findFree(niche, location, limit, onStage, country = 'USA') {
+async function findFree(niche, location, limit, onStage, country = 'USA', round = 0) {
   const place = await geocode(country === 'Bangladesh' ? `${location}, Bangladesh` : `${location}, USA`);
   onStage(`Location found: ${place.label}`);
-  const radius = 20000;
+  const radius = [20000, 40000, 80000, 160000, 320000][Math.min(round, 4)]; // widen each round until the target is met
   const selectors = [];
   const pairs = NICHE_OSM[niche];
   if (pairs) {
@@ -764,13 +788,25 @@ async function findFree(niche, location, limit, onStage, country = 'USA') {
     selectors.push(`nwr["name"~"${safe}",i]["contact:website"](around:${radius},${place.lat},${place.lon});`);
   }
   const query = `[out:json][timeout:60];(${selectors.join('')});out center tags ${Math.max(limit * 3, 60)};`;
-  const res = await fetchWithTimeout('https://overpass-api.de/api/interpreter', {
-    method: 'POST',
-    headers: { 'User-Agent': APP_UA, 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: 'data=' + encodeURIComponent(query),
-  }, 90000);
-  if (!res.ok) throw new Error(`Free source search failed (HTTP ${res.status}). Please try again in a minute.`);
-  const data = await res.json();
+  // Overpass mirrors (v1.8): the main server often answers 429/504 under
+  // load - that was the "Free Source error" on the owner's PC. Try each
+  // mirror before giving up; the caller then falls back to Web Search.
+  const mirrors = process.env.SBWR_OSM_URL ? [process.env.SBWR_OSM_URL]
+    : ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter',
+       'https://overpass.nchc.org.tw/api/interpreter'];
+  let data = null; const osmErrors = [];
+  for (const mirror of mirrors) {
+    try {
+      const res = await fetchWithTimeout(mirror, {
+        method: 'POST',
+        headers: { 'User-Agent': APP_UA, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'data=' + encodeURIComponent(query),
+      }, 70000);
+      if (!res.ok) { osmErrors.push(mirror.split('/')[2] + ' HTTP ' + res.status); continue; }
+      data = await res.json(); break;
+    } catch (e) { osmErrors.push(mirror.split('/')[2] + ' ' + String(e.message || e)); }
+  }
+  if (!data) throw new Error('Free source (OpenStreetMap) could not answer (' + osmErrors.join('; ') + ')');
   const seen = new Set();
   const found = [];
   for (const el of data.elements || []) {
@@ -880,7 +916,7 @@ function candidateFromUrl(raw, title) {
   } catch { return null; }
 }
 async function searchDuckDuckGo(query) {
-  const res = await fetchWithTimeout('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(query), {
+  const res = await fetchWithTimeout((process.env.SBWR_DDG_URL || 'https://html.duckduckgo.com/html/?q=') + encodeURIComponent(query), {
     headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
   }, 25000);
   if (!res.ok) throw new Error(`DuckDuckGo HTTP ${res.status}`);
@@ -900,7 +936,8 @@ async function searchDuckDuckGo(query) {
 }
 async function searchBing(query, first = 1, country = 'USA') {
   const cc = country === 'Bangladesh' ? 'BD' : 'US';
-  const url = `https://www.bing.com/search?mkt=en-${cc}&cc=${cc}&count=20&first=` + first + '&q=' + encodeURIComponent(query);
+  const url = process.env.SBWR_BING_URL ? process.env.SBWR_BING_URL + encodeURIComponent(query) + '&first=' + first
+    : `https://www.bing.com/search?mkt=en-${cc}&cc=${cc}&count=20&first=` + first + '&q=' + encodeURIComponent(query);
   const res = await fetchWithTimeout(url, {
     headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
   }, 25000);
@@ -921,7 +958,7 @@ async function searchBing(query, first = 1, country = 'USA') {
   }
   return out;
 }
-async function findWebSearch(niche, location, limit, onStage, country = 'USA') {
+async function findWebSearch(niche, location, limit, onStage, country = 'USA', round = 0) {
   const place = `${location}, ${country}`;
   const queries = [
     `${niche} ${place} official website`,
@@ -932,21 +969,28 @@ async function findWebSearch(niche, location, limit, onStage, country = 'USA') {
     `top ${niche} in ${place}`,
     `${place} ${niche} hours address phone`,
     `${niche} ${place} downtown`,
+    `${niche} ${place} reviews contact`,
+    `${niche} ${place} order online`,
+    `local ${niche} ${place} website`,
+    `${niche} ${place} facebook alternative official`,
   ];
+  const rotated = queries.slice(round % queries.length).concat(queries.slice(0, round % queries.length));
   const seenDomains = new Set();
   const found = [];
   const errors = [];
-  for (const query of queries) {
-    if (found.length >= limit) break;
+  let emptyQueries = 0;
+  for (const query of rotated) {
+    if (found.length >= limit || emptyQueries >= 4) break;
+    const beforeCount = found.length;
     let results = [];
     try { results = await searchDuckDuckGo(query); }
     catch (e) { errors.push(String(e.message || e)); }
     if (!results.length) {
-      try { results = await searchBing(query, 1, country); }
+      try { results = await searchBing(query, 1 + round * 20, country); }
       catch (e) { errors.push(String(e.message || e)); }
     }
     if (limit > 50 && results.length) {
-      try { results = results.concat(await searchBing(query, 11, country), await searchBing(query, 21, country)); }
+      try { results = results.concat(await searchBing(query, 11 + round * 20, country), await searchBing(query, 21 + round * 20, country)); }
       catch { /* extra pages are a bonus */ }
     }
     for (const c of results) {
@@ -956,8 +1000,9 @@ async function findWebSearch(niche, location, limit, onStage, country = 'USA') {
       found.push(c);
       if (found.length >= limit) break;
     }
+    if (found.length === beforeCount) emptyQueries++; else emptyQueries = 0;
     onStage(`Web search "${query}" - ${found.length} business websites so far`);
-    await sleep(1500); // stay gentle with the free search engines
+    await sleep(700); // stay gentle with the free search engines
   }
   if (!found.length && errors.length) {
     throw new Error('Web Search could not collect websites (' + [...new Set(errors)].join('; ') +
@@ -972,10 +1017,10 @@ async function findWebSearch(niche, location, limit, onStage, country = 'USA') {
 // fetched and verified before it is accepted - invented or wrong URLs and
 // directory/social sites are dropped. The same research + quality gate then
 // runs on the verified websites, exactly like every other source.
-async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, country = 'USA') {
+async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, country = 'USA', excludeDomains = []) {
   const cacheKey = crypto.createHash('sha256')
     .update([niche, location, country, limit].join('|').toLowerCase()).digest('hex').slice(0, 24);
-  const cached = cacheGet('search', cacheKey, 24 * 3600e3);
+  const cached = excludeDomains.length ? null : cacheGet('search', cacheKey, 24 * 3600e3);
   if (cached && cached.length) {
     onStage(`AI Search: using saved result for this exact search (24h cache) - 0 API calls spent. Change niche/location/count for a fresh search.`);
     return cached;
@@ -988,7 +1033,8 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
     `Use Google Search to verify each one. Return as many as you can, up to ${limit}, in this one reply. Return ONLY a JSON array, no other text, in this shape: ` +
     `[{"businessName":"...","website":"https://..."}]. ` +
     `Only official business websites - no Yelp, TripAdvisor, Facebook, Instagram, directories or delivery sites. ` +
-    `Never invent a website address; if unsure, leave the business out.`;
+    `Never invent a website address; if unsure, leave the business out.` +
+    (excludeDomains.length ? ` Do NOT return these already-checked domains: ${excludeDomains.slice(-120).join(', ')}.` : '');
   const failures = [];
   const nextSlot = from => { for (let j = from + 1; j < keys.length; j++) if (keys[j]) return j + 1; return 0; };
   for (let slot = 0; slot < keys.length; slot++) {
@@ -1003,10 +1049,17 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
     }
     try {
       onStage(`AI Search with API Key slot ${slot + 1}...`);
-      const r = await callGemini(key, {
+      let r = await callGemini(key, {
         contents: [{ parts: [{ text: prompt }] }],
         tools: [{ google_search: {} }],
       }, 'search', 90000, slot + 1);
+      if (!r.ok && r.status === 429) {
+        // Grounding quota is separate and can be 0 on free keys while the
+        // key itself works (Test passes). Retry once without the search
+        // tool; every returned website is still fetched and verified.
+        onStage(`API Key slot ${slot + 1}: Google Search grounding quota finished - retrying this key without grounding (websites still verified)...`);
+        r = await callGemini(key, { contents: [{ parts: [{ text: prompt }] }] }, 'search', 90000, slot + 1, true);
+      }
       if (!r.ok) {
         failures.push(`API Key ${slot + 1}: ${r.status === 0 ? r.message : classifyAiError(r.status, r.message)}` +
           (r.tried.length > 1 ? ' Models tried: ' + r.tried.join('; ') : ''));
@@ -1072,7 +1125,7 @@ function newJob(kind, total) {
   const id = Math.random().toString(36).slice(2, 10);
   const job = { id, kind, total, done: 0, finished: false, results: [], stage: '',
     found: 0, researched: 0, kept: 0, skipped: 0, skipReasons: [], error: '', stageLog: [],
-    startedAt: Date.now(), elapsedSec: 0 };
+    startedAt: Date.now(), elapsedSec: 0, target: 0, stopRequested: false, stopReason: '' };
   jobs.set(id, job);
   return job;
 }
@@ -1097,67 +1150,149 @@ async function runBatchJob(job, urls, apiKeys, concurrency = 12) {
   job.elapsedSec = Math.round((Date.now() - job.startedAt) / 100) / 10;
   job.finished = true;
 }
-async function runFindJob(job, { niche, location, country = 'USA', limit, source, googleKey, apiKeys, concurrency = 12 }) {
+const US_STATE_NAMES = {AL:'Alabama',AK:'Alaska',AZ:'Arizona',AR:'Arkansas',CA:'California',CO:'Colorado',CT:'Connecticut',DE:'Delaware',FL:'Florida',GA:'Georgia',HI:'Hawaii',ID:'Idaho',IL:'Illinois',IN:'Indiana',IA:'Iowa',KS:'Kansas',KY:'Kentucky',LA:'Louisiana',ME:'Maine',MD:'Maryland',MA:'Massachusetts',MI:'Michigan',MN:'Minnesota',MS:'Mississippi',MO:'Missouri',MT:'Montana',NE:'Nebraska',NV:'Nevada',NH:'New Hampshire',NJ:'New Jersey',NM:'New Mexico',NY:'New York',NC:'North Carolina',ND:'North Dakota',OH:'Ohio',OK:'Oklahoma',OR:'Oregon',PA:'Pennsylvania',RI:'Rhode Island',SC:'South Carolina',SD:'South Dakota',TN:'Tennessee',TX:'Texas',UT:'Utah',VT:'Vermont',VA:'Virginia',WA:'Washington',WV:'West Virginia',WI:'Wisconsin',WY:'Wyoming',DC:'District of Columbia'};
+// Geographic expansion (owner asked what happens when a city runs out):
+// 1) the chosen city  2) nearby cities in the same state / other districts
+// 3) the whole state / country. Progress always names the current area -
+// the search never silently leaves the chosen city.
+function expansionAreas(location, country) {
+  const areas = [{ label: location, query: location }];
+  if (country === 'Bangladesh') {
+    for (const d of BD_DISTRICTS) if (d.toLowerCase() !== location.toLowerCase())
+      areas.push({ label: d + ' district (expanded from ' + location + ')', query: d });
+    areas.push({ label: 'all of Bangladesh (expanded)', query: 'Bangladesh' });
+    return areas;
+  }
+  const m = location.match(/,\s*([A-Z]{2})\s*$/);
+  const state = m ? m[1] : '';
+  const nearby = {
+    CA:['Long Beach, CA','Pasadena, CA','Santa Monica, CA','Glendale, CA','Burbank, CA','Anaheim, CA','Riverside, CA','San Diego, CA','San Jose, CA','San Francisco, CA','Sacramento, CA','Fresno, CA'],
+    TX:['Houston, TX','Dallas, TX','Austin, TX','San Antonio, TX','Fort Worth, TX','El Paso, TX'],
+    NY:['Buffalo, NY','Rochester, NY','Syracuse, NY','Albany, NY','Yonkers, NY'],
+    FL:['Miami, FL','Orlando, FL','Tampa, FL','Jacksonville, FL','Fort Lauderdale, FL'],
+  }[state] || [];
+  for (const c of nearby) if (c.toLowerCase() !== location.toLowerCase())
+    areas.push({ label: c + ' (nearby, expanded from ' + location + ')', query: c });
+  if (state && US_STATE_NAMES[state])
+    areas.push({ label: 'all of ' + US_STATE_NAMES[state] + ' state (expanded)', query: US_STATE_NAMES[state] });
+  return areas;
+}
+async function runFindJob(job, { niche, location, country = 'USA', limit, source, googleKey, apiKeys, concurrency = 12, durationMinutes = 0 }) {
+  // Target loop (v1.8, owner's order): keep collecting + researching until
+  // `limit` COMPLETE records are saved, or every source is truly
+  // exhausted, or the owner presses Stop. Skips never stop the run.
+  job.target = limit;
+  job.durationMinutes = durationMinutes;
+  const deadline = durationMinutes > 0 ? Date.now() + durationMinutes * 60000 : 0;
+  job.deadlineAt = deadline ? new Date(deadline).toISOString() : '';
+  const timeLeft = () => deadline ? deadline - Date.now() : Infinity;
+  const areas = expansionAreas(location, country);
+  let areaIdx = 0;
+  const sourceNames = { google: 'Google Places API', free: 'Free Source (OpenStreetMap)',
+    web: 'Web Search (Free)', ai: 'AI Search (API Keys)' };
+  const aiCallsAtStart = totalAiRequests(); job.aiCalls = 0;
+  const onStage = s => { job.stage = s; job.aiCalls = totalAiRequests() - aiCallsAtStart;
+    if (job.stageLog[job.stageLog.length-1] !== s) job.stageLog.push(s); };
+  const onSkip = s => { job.skipped++; job.skipReasons.push(s); };
+  const seen = new Set(loadData().history.map(h => domainKey(h.finalUrl || h.url)));
+  const seenThisRun = [];
+  const keptRows = [];
+  const maxResearched = Math.max(limit * 30, 600);
+  let exhaustedRounds = 0;
   try {
-    const sourceNames = { google: 'Google Places API', free: 'Free Source (OpenStreetMap)',
-      web: 'Web Search (Free)', ai: 'AI Search (API Keys)' };
-    const aiCallsAtStart = totalAiRequests(); job.aiCalls = 0;
-  job.stage = 'Searching ' + (sourceNames[source] || source) + '...';
-    const onStage = s => { job.stage = s; job.aiCalls = totalAiRequests() - aiCallsAtStart; if (job.stageLog[job.stageLog.length-1] !== s) job.stageLog.push(s); };
-    const onSkip = s => { job.skipped++; job.skipReasons.push(s); };
-    const candidates = source === 'google' ? await findGoogle(niche, location, limit, googleKey, onStage, country)
-      : source === 'web' ? await findWebSearch(niche, location, limit, onStage, country)
-      : source === 'ai' ? await findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, country)
-      : await findFree(niche, location, limit, onStage, country);
-    job.found = candidates.length;
-    job.total = candidates.length;
-    job.stage = candidates.length
-      ? `Found ${candidates.length} businesses with a website. Researching each website...`
-      : 'No businesses with a website were found for this niche and location.';
-    const existing = new Set(loadData().history.map(h => domainKey(h.finalUrl || h.url)));
-    const keptRows = [];
-    let idx = 0;
-    async function worker() {
-      while (idx < candidates.length) {
-        const c = candidates[idx++];
-        const key = domainKey(c.website);
-        if (existing.has(key)) {
-          job.skipped++;
-          job.skipReasons.push({ website: c.website, reason: 'Duplicate - already in your list' });
-          job.done++;
-          continue;
-        }
-        existing.add(key);
+    for (let round = 0; round < 10000 && job.kept < limit && !job.stopRequested; round++) {
+      if (timeLeft() <= 0) { job.stopReason = 'the chosen run time finished'; break; }
+      if (job.researched >= maxResearched) { job.stopReason = `stopped after researching ${job.researched} websites (safety cap)`; break; }
+      const batchSize = Math.max(20, Math.min(250, (limit - job.kept) * 3));
+      const area = areas[Math.min(areaIdx, areas.length - 1)];
+      job.currentArea = area.label;
+      onStage(`Round ${round + 1}: searching ${sourceNames[source]} in ${area.label} - saved ${job.kept}/${limit} so far` +
+        (deadline ? ` - run time left ${fmtWait(timeLeft())}` : '') + '...');
+      let candidates = null; const sourceErrors = [];
+      const order = source === 'free' ? ['free','web'] : source === 'web' ? ['web','free']
+        : source === 'ai' ? ['ai','web','free'] : ['google','web'];
+      for (const src of order) {
+        if (job.stopRequested) break;
         try {
-          const row = await researchSite(c.website, apiKeys,
-            { ...c.seed, aiFillMaxMissing: 3, city: c.seed?.city || (country === 'Bangladesh' ? location : ''), source: sourceNames[source] || source, niche, searchLocation: location, country });
-          job.researched++;
-          const missingGate = gateFieldsFor(country).filter(f => !row[f]);
-          if (missingGate.length) {
-            job.skipped++;
-            job.skipReasons.push({ website: c.website,
-              reason: 'Incomplete - missing ' + missingGate.map(f => FIELD_LABELS[f]).join(', ') });
-          } else {
-            keptRows.push(row);
-            job.kept++;
-          }
-        } catch (e) {
-          job.researched++;
-          job.skipped++;
-          job.skipReasons.push({ website: c.website, reason: 'Website could not be read: ' + String(e.message || e) });
-        }
-        job.done++;
+          candidates = src === 'google' ? await findGoogle(niche, area.query, batchSize, googleKey, onStage, country)
+            : src === 'web' ? await findWebSearch(niche, area.query, batchSize, onStage, country, round)
+            : src === 'ai' ? await findAiSearch(niche, area.query, batchSize, apiKeys, onStage, onSkip, country, seenThisRun)
+            : await findFree(niche, area.query, batchSize, onStage, country, round);
+          if (src !== source) onStage(`${sourceNames[source]} could not continue (${sourceErrors.join('; ')}) - switched to ${sourceNames[src]} automatically.`);
+          break;
+        } catch (e) { sourceErrors.push(sourceNames[src] + ': ' + String(e.message || e)); candidates = null; }
       }
+      if (!candidates) { job.stopReason = 'all sources failed: ' + sourceErrors.join(' | '); break; }
+      const fresh = [];
+      for (const c of candidates) {
+        const key = domainKey(c.website);
+        if (seen.has(key)) continue;
+        seen.add(key); seenThisRun.push(key); fresh.push(c);
+      }
+      job.found += fresh.length;
+      if (!fresh.length) {
+        exhaustedRounds++;
+        onStage(`Round ${round + 1}: no new websites found (${exhaustedRounds}/3 empty rounds) - widening the search...`);
+        if (exhaustedRounds >= 2) {
+          if (areaIdx < areas.length - 1) {
+            areaIdx++; exhaustedRounds = 0;
+            onStage(`No new websites left in ${area.label} - expanding search to ${areas[areaIdx].label}. Saved ${job.kept}/${limit} so far.`);
+            continue;
+          }
+          if (deadline && timeLeft() > 0) {
+            onStage(`All areas searched. Deep continuous mode: waiting, then searching again until the run time ends. Saved ${job.kept}/${limit}. Press Stop any time.`);
+            for (let w = 0; w < 60 && !job.stopRequested && timeLeft() > 0; w++) await sleep(1000);
+            areaIdx = 0; exhaustedRounds = 0;
+            continue;
+          }
+          job.stopReason = 'no more new websites could be found - city, nearby areas and the whole ' +
+            (country === 'Bangladesh' ? 'country' : 'state') + ' were all searched';
+          break;
+        }
+        continue;
+      }
+      exhaustedRounds = 0;
+      let idx = 0, activeClaims = 0;
+      async function worker() {
+        while (idx < fresh.length && job.kept < limit && !job.stopRequested && timeLeft() > 0) {
+          if (job.kept + activeClaims >= limit) { await sleep(150); continue; }
+          const c = fresh[idx++];
+          activeClaims++;
+          let claimedKept = false;
+          try {
+            const row = await researchSite(c.website, apiKeys,
+              { ...c.seed, aiFillMaxMissing: 3, city: c.seed?.city || (country === 'Bangladesh' ? location : ''),
+                source: sourceNames[source] || source, niche, searchLocation: area.query, country });
+            job.researched++;
+            const missingGate = gateFieldsFor(country).filter(f => !row[f]);
+            if (missingGate.length) {
+              job.skipped++;
+              job.skipReasons.push({ website: c.website,
+                reason: 'Incomplete - missing ' + missingGate.map(f => FIELD_LABELS[f]).join(', ') });
+            } else {
+              keptRows.push(row); job.kept++; claimedKept = true;
+              const data = loadData();           // save immediately, live
+              data.history = [row, ...data.history].slice(0, 5000);
+              saveData(data);
+              onStage(`Saved ${job.kept}/${limit} complete businesses (researched ${job.researched}, skipped ${job.skipped}) - still searching until the target is full...`);
+            }
+          } catch (e) {
+            job.researched++; job.skipped++;
+            job.skipReasons.push({ website: c.website, reason: 'Website could not be read: ' + String(e.message || e) });
+          }
+          if (!claimedKept) activeClaims--;
+          job.done = job.researched + job.skipped;
+          job.total = Math.max(job.found, job.done);
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(fresh.length, 1)) }, worker));
     }
-    await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(candidates.length, 1)) }, worker));
-    if (keptRows.length) {
-      const data = loadData();
-      data.history = [...keptRows, ...data.history].slice(0, 500);
-      saveData(data);
-    }
+    if (job.stopRequested) job.stopReason = 'stopped by you';
     job.results = keptRows;
     job.aiCalls = totalAiRequests() - aiCallsAtStart;
-    job.stage = `Done. Found ${job.found}, researched ${job.researched}, kept ${job.kept}, skipped ${job.skipped}. API calls used in this search: ${job.aiCalls}.`;
+    job.stage = job.kept >= limit
+      ? `Target complete: saved ${job.kept}/${limit} complete businesses. Researched ${job.researched}, skipped ${job.skipped}. API calls used: ${job.aiCalls}.`
+      : `Finished: saved ${job.kept}/${limit} complete businesses (${job.stopReason || 'sources exhausted'}). Researched ${job.researched}, skipped ${job.skipped}. API calls used: ${job.aiCalls}.`;
   } catch (e) {
     job.error = String(e.message || e);
     job.stage = job.error;
@@ -1259,7 +1394,7 @@ const server = http.createServer(async (req, res) => {
       const location = String(body.location || '').trim();
       const country = body.country === 'Bangladesh' ? 'Bangladesh' : 'USA';
       const source = ['google','web','ai','free'].includes(body.source) ? body.source : 'free';
-      const limit = [20, 50, 100, 500, 1000].includes(Number(body.limit)) ? Number(body.limit) : 20;
+      const limit = Math.max(1, Math.min(5000, Number(body.limit) || 20)); // target of complete records to save
       if (!niche) return sendJson(res, 400, { error: 'Choose a niche or type a custom niche' });
       if (!location) return sendJson(res, 400, { error: 'Type a location, for example Los Angeles' });
       if (source === 'google' && !String(body.googleKey || '').trim()) {
@@ -1270,10 +1405,25 @@ const server = http.createServer(async (req, res) => {
       }
       const job = newJob('find', 0);
       runFindJob(job, { niche, location, country, limit, source,
+        durationMinutes: Math.max(0, Math.min(1440, Number(body.durationMinutes) || 0)),
         googleKey: String(body.googleKey || '').trim(),
         concurrency: [8, 12, 20].includes(Number(body.concurrency)) ? Number(body.concurrency) : 12,
         apiKeys: Array.isArray(body.apiKeys) ? body.apiKeys.slice(0, 5) : [] });
       return sendJson(res, 200, { jobId: job.id });
+    }
+    if (u.pathname === '/api/version') return sendJson(res, 200, { version: APP_VERSION });
+    if (u.pathname === '/api/keys/save' && req.method === 'POST') {
+      const body = await readBody(req);
+      const keys = normalizeKeys(body.apiKeys);
+      keys.forEach((k, i) => { if (k) clearCooldown(i + 1, k); }); // new/changed key: old cooldown gone
+      return sendJson(res, 200, { ok: true, slots: keyStatuses(keys) });
+    }
+    if (u.pathname === '/api/job/stop' && req.method === 'POST') {
+      const body = await readBody(req);
+      const job = jobs.get(body.id);
+      if (!job) return sendJson(res, 404, { error: 'Job not found' });
+      job.stopRequested = true;
+      return sendJson(res, 200, { ok: true });
     }
     if (u.pathname === '/api/job') {
       const job = jobs.get(u.searchParams.get('id'));
@@ -1292,7 +1442,9 @@ const server = http.createServer(async (req, res) => {
       const key = String(body.key || '').trim();
       if (!key) return sendJson(res, 400, { ok: false, message: 'No API Key in this slot. Paste a key first, then press Test.' });
       const slot = Math.min(5, Math.max(1, Number(body.slot) || 1));
-      return sendJson(res, 200, await testApiKey(key, slot));
+      const result = await testApiKey(key, slot);
+      const arr = [0,1,2,3,4].map(i => i === slot - 1 ? key : '');
+      return sendJson(res, 200, { ...result, slotStatus: keyStatuses(arr)[slot - 1] });
     }
 
     if (u.pathname === '/api/key-status' && req.method === 'POST') {
@@ -1328,7 +1480,7 @@ const server = http.createServer(async (req, res) => {
       // decision), so this PC can fetch version.json + the update ZIP
       // with no login/token. No key, data or license secret is ever
       // committed to that repo (.gitignore covers them all).
-      let local = { version: '1.7.0' };
+      let local = { version: APP_VERSION };
       try { local = JSON.parse(fs.readFileSync(path.join(HERE,'version.json'),'utf8')); } catch {}
       try {
         const r = await fetch(local.update_url + (local.update_url.includes('?') ? '&' : '?') + 't=' + Date.now(), { signal: AbortSignal.timeout(10000) }); // cache-buster: raw CDN can hold a stale 404
@@ -1423,5 +1575,5 @@ const startupClean = cleanTemp(false);
 if (startupClean.freedBytes > 0)
   console.log(`Temp auto-clean: freed ${(startupClean.freedBytes / 1048576).toFixed(1)} MB of old temp files.`);
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`SB Website Research v1.7 is running: http://127.0.0.1:${PORT}`);
+  console.log(`SB Website Research v1.8 is running: http://127.0.0.1:${PORT}`);
 });

@@ -1,4 +1,4 @@
-SB Website Research v1.7 - How to use
+SB Website Research v1.8 - How to use
 ======================================
 
 HOW IT WORKS / WHAT YOU NEED
@@ -228,7 +228,7 @@ TEMP AUTO-CLEAN (new in v1.6)
   and your saved Excel/PDF files.
 
 
-API KEY STATUS, USAGE COUNT + QUOTA SAVING (new in v1.7)
+API KEY STATUS, USAGE COUNT + QUOTA SAVING (new in v1.8)
 --------------------------------------------------------
 - Under every API Key slot you now see a live status:
   green dot = Working, yellow = Cooldown (with countdown),
@@ -255,7 +255,7 @@ API KEY STATUS, USAGE COUNT + QUOTA SAVING (new in v1.7)
   all hit a limited slot before its cooldown is recorded.
 - The finished message shows "API calls used in this search".
 
-PDF SAVE FIX (v1.7)
+PDF SAVE FIX (v1.8)
 -------------------
 - Save in the local PDF Editor makes NO AI/API call, so an
   exhausted API quota can never block saving. Edits that need
@@ -263,3 +263,6 @@ PDF SAVE FIX (v1.7)
 - Save now has a timeout with a clear English error and a
   retry instruction, instead of sitting on "Saving..." forever.
   The button shows the elapsed seconds while saving.
+
+
+v1.8 notes: live percentage meter per API Key, target search up to 5000 with live results, run duration (2h/all day/24h), city->nearby->state expansion shown in progress, OpenStreetMap mirror + Web Search fallback, grounding-quota retry, version handshake warning.
