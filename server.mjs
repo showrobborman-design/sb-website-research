@@ -1,0 +1,1127 @@
+// SB Website Research v1.5 - local PC app (original code)
+// Collects public business details from websites the user provides or finds
+// by niche + location. It does not create accounts or Pages and does not
+// auto-fill any external form.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn, execFile } from 'node:child_process';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 8791);
+const DATA_FILE = path.join(HERE, 'data.json');
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
+const APP_UA = 'SB-Website-Research/1.5 (local business research tool)';
+
+const FIELDS = ['businessName','legalName','email','phone','street','city','state','zip','country'];
+const GATE_FIELDS = ['businessName','legalName','email','phone','street','city','state','zip'];
+// Bangladesh has no US-style state/ZIP: district (city) is required, postal
+// code is kept when the page shows it but never blocks saving.
+const GATE_FIELDS_BD = ['businessName','legalName','email','phone','street','city'];
+function gateFieldsFor(country){ return country === 'Bangladesh' ? GATE_FIELDS_BD : GATE_FIELDS; }
+const BD_DISTRICTS = ['Bagerhat','Bandarban','Barguna','Barishal','Bhola','Bogura','Brahmanbaria','Chandpur','Chapainawabganj','Chattogram','Chuadanga','Cox\'s Bazar','Cumilla','Dhaka','Dinajpur','Faridpur','Feni','Gaibandha','Gazipur','Gopalganj','Habiganj','Jamalpur','Jashore','Jhalokati','Jhenaidah','Joypurhat','Khagrachari','Khulna','Kishoreganj','Kurigram','Kushtia','Lakshmipur','Lalmonirhat','Madaripur','Magura','Manikganj','Meherpur','Moulvibazar','Munshiganj','Mymensingh','Naogaon','Narail','Narayanganj','Narsingdi','Natore','Netrokona','Nilphamari','Noakhali','Pabna','Panchagarh','Patuakhali','Pirojpur','Rajbari','Rajshahi','Rangamati','Rangpur','Satkhira','Shariatpur','Sherpur','Sirajganj','Sunamganj','Sylhet','Tangail','Thakurgaon'];
+const FIELD_LABELS = { businessName:'Business Name', legalName:'Legal Name', email:'Email', phone:'Phone',
+  street:'Street Address', city:'City', state:'State / District', zip:'ZIP / Postal Code', country:'Country' };
+
+function loadData() {
+  try { const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); return { history: Array.isArray(d.history) ? d.history : [] }; }
+  catch { return { history: [] }; }
+}
+function saveData(d) { fs.writeFileSync(DATA_FILE, JSON.stringify(d, null, 2)); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------------- HTML / text helpers ----------------
+function decodeEntities(s) {
+  return String(s || '')
+    .replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>')
+    .replace(/&quot;/g,'"').replace(/&#0?39;/g,"'").replace(/&apos;/g,"'")
+    .replace(/&nbsp;/g,' ').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n));
+}
+function htmlToText(html) {
+  return decodeEntities(String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi,' ')
+    .replace(/<style[\s\S]*?<\/style>/gi,' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi,' ')
+    .replace(/<!--[\s\S]*?-->/g,' ')
+    .replace(/<br\s*\/?>/gi,'\n')
+    .replace(/<\/(p|div|li|tr|h[1-6]|footer|section|article)>/gi,'\n')
+    .replace(/<[^>]+>/g,' ')
+  ).replace(/[ \t]+/g,' ').replace(/\n\s*\n+/g,'\n').trim();
+}
+function metaContent(html, prop) {
+  const a = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*content=["']([^"']*)["']`,'i');
+  const b = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${prop}["']`,'i');
+  const m = html.match(a) || html.match(b);
+  return m ? decodeEntities(m[1]).trim() : '';
+}
+function jsonLdNodes(html) {
+  const out = [];
+  const re = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  const walk = n => {
+    if (Array.isArray(n)) return n.forEach(walk);
+    if (n && typeof n === 'object') { out.push(n); if (n['@graph']) walk(n['@graph']); }
+  };
+  while ((m = re.exec(html))) { try { walk(JSON.parse(m[1].trim())); } catch { /* skip broken block */ } }
+  return out;
+}
+
+async function fetchWithTimeout(url, opts = {}, timeoutMs = 15000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try { return await fetch(url, { ...opts, signal: ctrl.signal }); }
+  finally { clearTimeout(timer); }
+}
+async function fetchPage(url, timeoutMs = 15000) {
+  const res = await fetchWithTimeout(url, {
+    redirect: 'follow',
+    headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html,application/xhtml+xml' },
+  }, timeoutMs);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const type = res.headers.get('content-type') || '';
+  if (!/html|text/.test(type)) throw new Error('Not an HTML page');
+  const buf = await res.arrayBuffer();
+  const html = new TextDecoder('utf-8', { fatal: false }).decode(buf.slice(0, 2500000));
+  return { html, finalUrl: res.url };
+}
+function subPageUrls(html, baseUrl) {
+  const found = {};
+  const keys = [['contact',/contact/i],['about',/about/i],['privacy',/privacy/i],['terms',/terms/i]];
+  const re = /<a[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    let href;
+    try { href = new URL(decodeEntities(m[1]), baseUrl).href; } catch { continue; }
+    if (new URL(href).hostname !== new URL(baseUrl).hostname) continue;
+    const label = `${htmlToText(m[2])} ${href}`;
+    for (const [kind, rx] of keys) if (!found[kind] && rx.test(label)) found[kind] = href;
+  }
+  const origin = new URL(baseUrl).origin;
+  const list = [...new Set(Object.values(found))];
+  for (const p of ['/contact','/contact-us','/pages/contact','/pages/contact-us','/about','/about-us','/pages/about','/privacy-policy','/pages/privacy-policy']) {
+    const u = origin + p;
+    if (!list.includes(u)) list.push(u);
+  }
+  return list;
+}
+
+// ---------------- Detail extraction (page content only) ----------------
+const US_STATES = 'AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC';
+
+function extractDetails(text, html) {
+  const r = Object.fromEntries(FIELDS.map(f => [f, '']));
+
+  for (const node of jsonLdNodes(html)) {
+    const type = String(node['@type'] || '');
+    if (!/Organization|LocalBusiness|Store|Restaurant|Corporation|Company|ProfessionalService|FoodEstablishment|Bakery|CafeOrCoffeeShop/i.test(type) && !node.address) continue;
+    if (!r.businessName && node.name) r.businessName = String(node.name).trim();
+    if (!r.legalName && node.legalName) r.legalName = String(node.legalName).trim();
+    if (!r.email && node.email) r.email = String(node.email).replace(/^mailto:/,'').trim();
+    if (!r.phone && node.telephone) r.phone = String(node.telephone).trim();
+    const a = Array.isArray(node.address) ? node.address[0] : node.address;
+    if (a && typeof a === 'object') {
+      if (!r.street && a.streetAddress) r.street = String(a.streetAddress).trim();
+      if (!r.city && a.addressLocality) r.city = String(a.addressLocality).trim();
+      if (!r.state && a.addressRegion) r.state = String(a.addressRegion).trim();
+      if (!r.zip && a.postalCode) r.zip = String(a.postalCode).trim();
+      if (!r.country && a.addressCountry) r.country = typeof a.addressCountry === 'string' ? a.addressCountry : (a.addressCountry.name || '');
+    } else if (typeof a === 'string' && !r.street) r.street = a.trim();
+  }
+
+  if (!r.businessName) r.businessName = metaContent(html, 'og:site_name');
+  if (!r.businessName) {
+    const t = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (t) r.businessName = decodeEntities(t[1]).split(/[|\-–—:]/)[0].trim();
+  }
+  if (!r.email) { const m = html.match(/mailto:([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i); if (m) r.email = m[1].toLowerCase(); }
+  if (!r.phone) { const m = html.match(/href=["']tel:([+0-9().\- ]{7,20})["']/i); if (m) r.phone = m[1].trim(); }
+  if (!r.email) {
+    const emails = (text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || [])
+      .map(e => e.toLowerCase())
+      .filter(e => !/(example|sentry|wixpress|domain\.com|yourcompany|@2x|\.png|\.jpg)/.test(e));
+    r.email = emails.find(e => /^(info|contact|hello|support|sales|admin|office)@/.test(e)) || emails[0] || '';
+  }
+  if (!r.phone) {
+    const phones = (text.match(/(?:\+?1[\s.\-]?)?(?:\(\d{3}\)|\d{3})[\s.\-]\d{3}[\s.\-]\d{4}/g) || [])
+      .map(p => p.trim())
+      .filter(p => { const d = p.replace(/\D/g,''); return d.length === 10 || (d.length === 11 && d[0] === '1'); });
+    if (phones.length) r.phone = phones[0];
+  }
+  if (!r.street || !r.city || !r.zip) {
+    const re = new RegExp(String.raw`((?:\d{1,6}\s+[A-Za-z0-9.'’\- ]{2,60}?\b(?:Street|St\.?|Avenue|Ave\.?|Boulevard|Blvd\.?|Road|Rd\.?|Drive|Dr\.?|Lane|Ln\.?|Court|Ct\.?|Place|Pl\.?|Way|Parkway|Pkwy\.?|Highway|Hwy\.?)\b[^,\n]{0,40})|(?:P\.?\s?O\.?\s+Box\s+\d+))\s*,\s*([A-Za-z.'’\- ]{2,40}?)\s*,\s*(${US_STATES})\b\s+(\d{5}(?:-\d{4})?)`, 'i');
+    const m = text.match(re);
+    if (m) {
+      if (!r.street) r.street = m[1].replace(/\s+/g,' ').trim();
+      if (!r.city) r.city = m[2].trim();
+      if (!r.state) r.state = m[3].toUpperCase();
+      if (!r.zip) r.zip = m[4];
+    }
+  }
+  if (!r.city || !r.zip) {
+    const m = text.match(new RegExp(String.raw`\b([A-Z][A-Za-z.'’\- ]{1,35}?),\s*(${US_STATES})\s+(\d{5}(?:-\d{4})?)\b`));
+    if (m) { if (!r.city) r.city = m[1].trim(); if (!r.state) r.state = m[2]; if (!r.zip) r.zip = m[3]; }
+  }
+
+  // Bangladesh details: mobile numbers, district names, 4-digit postal code.
+  if (!r.phone) {
+    const m = text.match(/(?:\+?880[\s.\-]?)?0?1[3-9]\d{2}[\s.\-]?\d{6}\b/) || text.match(/\+880[\s.\-]?\d[\d\s.\-]{7,12}\d/);
+    if (m) r.phone = m[0].replace(/\s+/g,' ').trim();
+  }
+  const bdDistrict = BD_DISTRICTS.find(d => new RegExp('\\b' + d.replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + '\\b','i').test(text));
+  if (bdDistrict && /bangladesh/i.test(text)) {
+    if (!r.city) r.city = bdDistrict;
+    if (!r.country) r.country = 'Bangladesh';
+    if (!r.zip) {
+      const pm = text.match(new RegExp(bdDistrict.replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + '[^0-9]{0,20}(\\d{4})\\b','i'))
+        || text.match(/postal code[:\s]*(\d{4})/i);
+      if (pm) r.zip = pm[1];
+    }
+    if (!r.street) {
+      const sm = text.match(/((?:House|Holding|Plot)\s*(?:No\.?|#)?\s*\d+[^,\n]{0,60}|Road\s*(?:No\.?|#)?\s*\d+[^,\n]{0,50})/i);
+      if (sm) r.street = sm[1].replace(/\s+/g,' ').trim();
+    }
+  }
+  if (!r.legalName) {
+    const candidates = [];
+    const re = /([A-Z][A-Za-z0-9&.'’,\- ]{2,60}?\b(?:LLC|L\.L\.C\.|Inc\.?|Corp\.?|Corporation|Ltd\.?|Limited|Company|Co\.))\b/g;
+    let m;
+    while ((m = re.exec(text)) && candidates.length < 20) {
+      let name = m[1].replace(/\s+/g,' ').trim().replace(/^(©|\(c\)|copyright|all rights reserved[.,]?|operated by|owned by|by|the)\s+/i,'');
+      if (/\d{4}|["“”]/.test(name)) {
+        const words = name.split(' ');
+        name = words.slice(-6).join(' ');
+        if (/\d{4}|["“”]/.test(name)) continue;
+      }
+      if (name.split(' ').length <= 8 && name.length >= 4) candidates.push(name);
+    }
+    if (candidates.length) {
+      const first = r.businessName.toLowerCase().split(' ')[0];
+      r.legalName = candidates.find(c => first && c.toLowerCase().includes(first)) || candidates[0];
+    }
+  }
+  for (const f of FIELDS) r[f] = String(r[f] || '').replace(/\s+/g, ' ').trim();
+  if (r.street && r.city) {
+    const tail = new RegExp(',?\\s*' + r.city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ',?\\s*' + (r.state || '') + ',?\\s*' + (r.zip || '') + '.*$', 'i');
+    r.street = r.street.replace(tail, '').replace(/[,\s]+$/, '').trim();
+  }
+  if (!r.country && r.state && r.zip) r.country = 'United States';
+  if (r.country === 'US' || r.country === 'USA') r.country = 'United States';
+  return r;
+}
+function mergeMissing(target, src) { for (const f of FIELDS) if (!target[f] && src[f]) target[f] = src[f]; }
+
+// ---------------- Optional AI fill, 5 slots with rotation ----------------
+const keyCooldownUntil = new Map();
+let aiInFlight = 0;
+const aiWaiters = [];
+async function aiSlot() {
+  if (aiInFlight < 3) { aiInFlight++; return; }
+  await new Promise(r => aiWaiters.push(r));
+  aiInFlight++;
+}
+function aiRelease() {
+  aiInFlight--;
+  const next = aiWaiters.shift();
+  if (next) next();
+}
+async function aiFill(details, pageText, apiKeys) {
+  const keys = (Array.isArray(apiKeys) ? apiKeys : [apiKeys]).map(k => String(k || '').trim()).filter(Boolean).slice(0, 5);
+  const attempts = [];
+  const missing = FIELDS.filter(f => !details[f]);
+  if (!missing.length || !keys.length) return { attempts, slotUsed: null };
+  await aiSlot();
+  try { return await aiFillInner(details, pageText, keys, missing, attempts); }
+  finally { aiRelease(); }
+}
+
+// ---------------- AI model fallback + discovery ----------------
+// Root cause of the 2026-12-26 "HTTP 404 on both keys" report: Google retired
+// the gemini-2.5-* models for new keys/projects ("no longer available to new
+// users"), so a hardcoded model name 404s even with a perfectly valid key.
+// Fix: try a chain of current models, ask the API which models this key can
+// see (ListModels), remember the model that worked, and surface the
+// provider's own error text (never the key).
+const MODEL_PREF_FILE = path.join(HERE, 'model-pref.json');
+const STATIC_MODELS = {
+  fill: ['gemini-3.5-flash-lite','gemini-flash-lite-latest','gemini-3.6-flash','gemini-flash-latest','gemini-3.5-flash'],
+  search: ['gemini-3.6-flash','gemini-flash-latest','gemini-3.5-flash','gemini-3.5-flash-lite','gemini-flash-lite-latest'],
+  test: ['gemini-3.5-flash-lite','gemini-flash-lite-latest','gemini-3.6-flash','gemini-flash-latest'],
+};
+let rememberedModel = '';
+try { rememberedModel = String(JSON.parse(fs.readFileSync(MODEL_PREF_FILE,'utf8')).model || ''); } catch { /* none yet */ }
+function rememberModel(model) {
+  rememberedModel = model;
+  try { fs.writeFileSync(MODEL_PREF_FILE, JSON.stringify({ model }, null, 2)); } catch { /* non-fatal */ }
+}
+const discoveredCache = new Map(); // key -> {at, models} (memory only, key never written to disk/log)
+function modelScore(name) {
+  const m = name.match(/gemini-(\d+)\.(\d+)/);
+  const ver = m ? Number(m[1]) * 10 + Number(m[2]) : 0;
+  let score = ver * 100;
+  if (/flash-lite/.test(name)) score += 30;
+  else if (/flash/.test(name)) score += 40;
+  if (/latest/.test(name)) score += 25;
+  if (/preview|exp/.test(name)) score -= 50;
+  if (/pro/.test(name)) score -= 20;
+  return score;
+}
+async function discoverModels(key) {
+  const cached = discoveredCache.get(key);
+  if (cached && Date.now() - cached.at < 30 * 60 * 1000) return cached.models;
+  let models = [];
+  try {
+    const url = process.env.SBWR_MODELS_URL || 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200';
+    const res = await fetchWithTimeout(url, { headers: { 'x-goog-api-key': key } }, 20000);
+    if (res.ok) {
+      const data = await res.json();
+      models = (data.models || [])
+        .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+        .map(m => String(m.name || '').replace(/^models\//,''))
+        .filter(n => /^gemini-/.test(n) && !/embedding|image|tts|live|audio|veo|imagen|aqa/.test(n))
+        .sort((a,b) => modelScore(b) - modelScore(a))
+        .slice(0, 8);
+    }
+  } catch { /* discovery is best-effort; static chain still applies */ }
+  discoveredCache.set(key, { at: Date.now(), models });
+  return models;
+}
+function aiUrlFor(model) {
+  const tpl = process.env.SBWR_AI_URL_TEMPLATE || process.env.SBWR_AI_SEARCH_URL || process.env.SBWR_AI_URL;
+  if (tpl) return tpl.includes('{model}') ? tpl.replaceAll('{model}', model) : tpl;
+  return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+}
+function providerMessage(status, text, key) {
+  let msg = '';
+  try { msg = JSON.parse(text)?.error?.message || ''; } catch { msg = String(text || ''); }
+  msg = String(msg).replace(/\s+/g,' ').trim();
+  if (key) msg = msg.split(key).join('[key hidden]');
+  return msg.slice(0, 220);
+}
+// Calls generateContent, walking the model chain on 404 (retired / not
+// available to this key) and on 400 tool-unsupported errors. Other errors
+// (wrong key, limit, restriction) stop immediately - another model would
+// fail the same way. Returns {ok, status, data, model, message, tried}.
+async function callGemini(key, body, purpose = 'fill', timeoutMs = 30000) {
+  const discovered = await discoverModels(key);
+  const chain = [...new Set([rememberedModel, ...(STATIC_MODELS[purpose] || STATIC_MODELS.fill), ...discovered].filter(Boolean))];
+  const tried = [];
+  let last = { ok:false, status:0, message:'', model:'' };
+  for (const model of chain) {
+    let res, text;
+    try {
+      res = await fetchWithTimeout(aiUrlFor(model), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify(body),
+      }, timeoutMs);
+      text = await res.text();
+    } catch (e) {
+      return { ok:false, status:0, model, tried, message:'Network problem - could not reach the API (' + String(e.message || e) + '). Check your internet connection.' };
+    }
+    if (res.ok) {
+      let data = {};
+      try { data = JSON.parse(text); } catch { /* keep empty */ }
+      rememberModel(model);
+      return { ok:true, status:res.status, data, model, tried };
+    }
+    const msg = providerMessage(res.status, text, key);
+    tried.push(`${model}: HTTP ${res.status}${msg ? ' - ' + msg : ''}`);
+    last = { ok:false, status:res.status, model, message:msg, tried };
+    const modelProblem = res.status === 404 ||
+      (res.status === 400 && /google_search|grounding|tool|not supported|not found/i.test(msg));
+    if (!modelProblem) return last;
+    // else: this model is retired/unavailable for this key - try the next one
+  }
+  return last;
+}
+
+async function aiFillInner(details, pageText, keys, missing, attempts) {
+  const prompt = `From the website text below, extract ONLY these fields if they literally appear: ${missing.join(', ')}. ` +
+    `Return a strict JSON object with those keys, empty string when absent. Do not invent anything.\n\nTEXT:\n${pageText.slice(0, 12000)}`;
+  for (let slot = 0; slot < keys.length; slot++) {
+    const key = keys[slot];
+    if ((keyCooldownUntil.get(key) || 0) > Date.now()) { attempts.push({ slot: slot + 1, status: 'cooldown' }); continue; }
+    const r = await callGemini(key, {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: 'application/json' },
+    }, 'fill', 30000);
+    if (!r.ok) {
+      attempts.push({ slot: slot + 1, status: `HTTP ${r.status}`, model: r.model, message: r.message, tried: r.tried });
+      if (r.status === 429 || r.status === 403) keyCooldownUntil.set(key, Date.now() + 10 * 60 * 1000);
+      continue;
+    }
+    try {
+      const txt = r.data?.candidates?.[0]?.content?.parts?.map(p => p.text).join('') || '{}';
+      const obj = JSON.parse(txt);
+      const low = pageText.toLowerCase();
+      for (const f of missing) {
+        const v = String(obj[f] || '').trim();
+        if (!v) continue;
+        const probe = v.toLowerCase().replace(/[^a-z0-9@.]/g,' ').split(' ').filter(w => w.length > 2)[0];
+        if (probe && low.includes(probe)) details[f] = v;
+      }
+    } catch { /* unparseable AI reply: keep page-only details */ }
+    attempts.push({ slot: slot + 1, status: 'ok', model: r.model });
+    return { attempts, slotUsed: slot + 1, modelUsed: r.model };
+  }
+  return { attempts, slotUsed: null };
+}
+
+
+// Classify a provider error into a plain-English reason + what to do.
+// The key itself is never logged or returned.
+function classifyAiError(status, bodyText) {
+  const t = String(bodyText || '').toLowerCase();
+  if (status === 400 && /api key not valid|api_key_invalid|invalid api key/.test(t))
+    return 'Wrong API Key - this key is not valid. Copy the key again from Google AI Studio and paste it carefully.';
+  if (status === 400 && /google_search|grounding|tool/.test(t))
+    return 'Google Search grounding is not supported for this key/model. Use Web Search (Free) instead, or try another API Key.';
+  if (status === 401 || status === 403)
+    return 'Key blocked / project restriction (HTTP ' + status + '). In Google AI Studio check the project is not restricted, or create the key in a new project.';
+  if (status === 429)
+    return 'Limit finished (HTTP 429) - this key has used up its quota for now. Wait, or use the next slot.';
+  if (status === 404)
+    return 'Model not available for this key (HTTP 404) - Google retired the old model for new keys/projects. The software tried its other models automatically; if you still see this, every model was refused: ' + String(bodyText || '').slice(0, 200);
+  if (status >= 500)
+    return 'Provider server error (HTTP ' + status + '). Try again in a few minutes.';
+  return 'Request failed (HTTP ' + status + ')' + (bodyText ? ': ' + String(bodyText).slice(0, 180) : '');
+}
+async function testApiKey(key) {
+  const r = await callGemini(key, {
+    contents: [{ parts: [{ text: 'Reply with the single word: OK' }] }],
+    generationConfig: { maxOutputTokens: 64 },
+  }, 'test', 30000);
+  if (r.ok) return { ok: true, model: r.model,
+    message: 'Working - this API Key is valid (model: ' + r.model + ').' +
+      (r.tried.length ? ' Note: ' + r.tried.join('; ') + ' - the software switched model automatically.' : '') };
+  if (r.status === 0) return { ok: false, message: r.message };
+  return { ok: false, status: r.status, model: r.model,
+    message: classifyAiError(r.status, r.message) +
+      (r.tried.length > 1 ? ' Models tried: ' + r.tried.join('; ') : '') };
+}
+
+async function researchSite(rawUrl, apiKeys, seed = {}) {
+  let url = String(rawUrl).trim();
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  const started = Date.now();
+  const home = await fetchPage(url, 10000);
+  const details = extractDetails(htmlToText(home.html), home.html);
+  let allText = htmlToText(home.html);
+  const pagesRead = [home.finalUrl];
+  let tried = 0;
+  for (const sub of subPageUrls(home.html, home.finalUrl)) {
+    if (++tried > 6 || gateFieldsFor(seed.country).every(f => details[f])) break;
+    try {
+      const page = await fetchPage(sub, 8000);
+      pagesRead.push(page.finalUrl);
+      const t = htmlToText(page.html);
+      allText += '\n' + t;
+      mergeMissing(details, extractDetails(t, page.html));
+    } catch { /* a missing sub-page is fine */ }
+  }
+  // Seed data (from a map listing) only fills gaps the website itself left,
+  // and only for name / phone / address parts the listing published.
+  for (const f of ['businessName','phone','street','city','state','zip','country']) {
+    if (!details[f] && seed[f]) details[f] = seed[f];
+  }
+  if (seed.country && !details.country) details.country = seed.country === 'USA' ? 'United States' : seed.country;
+  const ai = await aiFill(details, allText, apiKeys);
+  if (seed.country) details.country = seed.country === 'USA' ? 'United States' : seed.country;
+  const missing = FIELDS.filter(f => !details[f]);
+  return {
+    url: String(rawUrl).trim(), finalUrl: home.finalUrl, ok: true, ...details,
+    foundCount: FIELDS.length - missing.length, totalFields: FIELDS.length, missing,
+    pagesRead: pagesRead.length, ms: Date.now() - started, at: new Date().toISOString(),
+    aiSlotUsed: ai.slotUsed, aiAttempts: ai.attempts,
+    source: seed.source || '', niche: seed.niche || '', searchLocation: seed.searchLocation || '', searchCountry: seed.country || '', complete: gateFieldsFor(seed.country).every(f => details[f]),
+  };
+}
+function domainKey(u) {
+  try { return new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u).hostname.replace(/^www\./,'').toLowerCase(); }
+  catch { return String(u).trim().toLowerCase(); }
+}
+function normalizeSiteKey(u) {
+  try {
+    const x = new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u);
+    return x.hostname.replace(/^www\./,'').toLowerCase() + x.pathname.replace(/\/$/,'');
+  } catch { return String(u).trim().toLowerCase(); }
+}
+
+// ---------------- Find Businesses: free source (OpenStreetMap) ----------------
+const NICHE_OSM = {
+  'Restaurant': [['amenity','restaurant']],
+  'Coffee Shop': [['amenity','cafe']],
+  'Bakery': [['shop','bakery']],
+  'E-commerce Store': [['shop','ecommerce'],['office','ecommerce']],
+  'Gym / Fitness': [['leisure','fitness_centre'],['amenity','gym']],
+  'Playground': [['leisure','playground']],
+  'Salon & Spa': [['shop','hairdresser'],['shop','beauty'],['leisure','spa']],
+  'Hotel': [['tourism','hotel']],
+  'Clothing Store': [['shop','clothes']],
+  'Grocery Store': [['shop','supermarket'],['shop','convenience'],['shop','grocery']],
+  'Pharmacy': [['amenity','pharmacy']],
+  'Real Estate': [['office','estate_agent']],
+  'Car Repair': [['shop','car_repair']],
+  'Pet Store': [['shop','pet']],
+  'Jewelry Store': [['shop','jewelry']],
+};
+async function geocode(location) {
+  const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=' + encodeURIComponent(location);
+  const res = await fetchWithTimeout(url, { headers: { 'User-Agent': APP_UA, Accept: 'application/json' } }, 20000);
+  if (!res.ok) throw new Error(`Location lookup failed (HTTP ${res.status})`);
+  const rows = await res.json();
+  if (!rows.length) throw new Error(`Location not found: ${location}`);
+  return { lat: Number(rows[0].lat), lon: Number(rows[0].lon), label: rows[0].display_name };
+}
+function osmSeed(tags) {
+  const street = [tags['addr:housenumber'], tags['addr:street']].filter(Boolean).join(' ').trim();
+  return {
+    businessName: tags.name || '',
+    phone: tags.phone || tags['contact:phone'] || '',
+    street,
+    city: tags['addr:city'] || '',
+    state: tags['addr:state'] || '',
+    zip: tags['addr:postcode'] || '',
+    country: tags['addr:country'] === 'US' ? 'United States' : tags['addr:country'] === 'BD' ? 'Bangladesh' : (tags['addr:country'] || ''),
+  };
+}
+async function findFree(niche, location, limit, onStage, country = 'USA') {
+  const place = await geocode(country === 'Bangladesh' ? `${location}, Bangladesh` : `${location}, USA`);
+  onStage(`Location found: ${place.label}`);
+  const radius = 20000;
+  const selectors = [];
+  const pairs = NICHE_OSM[niche];
+  if (pairs) {
+    for (const [k, v] of pairs) {
+      selectors.push(`nwr["${k}"="${v}"]["website"](around:${radius},${place.lat},${place.lon});`);
+      selectors.push(`nwr["${k}"="${v}"]["contact:website"](around:${radius},${place.lat},${place.lon});`);
+    }
+  } else {
+    const safe = niche.replace(/["\\]/g,'').trim();
+    const value = safe.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
+    for (const k of ['amenity','shop','leisure','office','tourism']) {
+      selectors.push(`nwr["${k}"="${value}"]["website"](around:${radius},${place.lat},${place.lon});`);
+    }
+    selectors.push(`nwr["name"~"${safe}",i]["website"](around:${radius},${place.lat},${place.lon});`);
+    selectors.push(`nwr["name"~"${safe}",i]["contact:website"](around:${radius},${place.lat},${place.lon});`);
+  }
+  const query = `[out:json][timeout:60];(${selectors.join('')});out center tags ${Math.max(limit * 3, 60)};`;
+  const res = await fetchWithTimeout('https://overpass-api.de/api/interpreter', {
+    method: 'POST',
+    headers: { 'User-Agent': APP_UA, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'data=' + encodeURIComponent(query),
+  }, 90000);
+  if (!res.ok) throw new Error(`Free source search failed (HTTP ${res.status}). Please try again in a minute.`);
+  const data = await res.json();
+  const seen = new Set();
+  const found = [];
+  for (const el of data.elements || []) {
+    const tags = el.tags || {};
+    const website = tags.website || tags['contact:website'] || '';
+    if (!website) continue;
+    try { if (isBlockedHost(new URL(/^https?:\/\//i.test(website) ? website : 'https://' + website).hostname)) continue; } catch { continue; }
+    const key = normalizeSiteKey(website);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    found.push({ website, seed: osmSeed(tags) });
+    if (found.length >= limit) break;
+  }
+  return found;
+}
+
+// ---------------- Find Businesses: Google Places API (official) ----------------
+function parseGoogleAddress(formatted) {
+  const out = { street:'', city:'', state:'', zip:'', country:'' };
+  if (!formatted) return out;
+  const parts = formatted.split(',').map(s => s.trim()).filter(Boolean);
+  if (/^(USA|United States)$/i.test(parts[parts.length - 1] || '')) { out.country = 'United States'; parts.pop(); }
+  if (/^Bangladesh$/i.test(parts[parts.length - 1] || '')) { out.country = 'Bangladesh'; parts.pop(); }
+  const bdPostal = (parts[parts.length - 1] || '').match(/^(.*?)\s+(\d{4})$/);
+  if (out.country === 'Bangladesh' && bdPostal) { out.zip = bdPostal[2]; parts[parts.length - 1] = bdPostal[1].trim(); }
+  const last = parts[parts.length - 1] || '';
+  const m = last.match(new RegExp(`^(${US_STATES})\\s+(\\d{5}(?:-\\d{4})?)$`));
+  if (m) { out.state = m[1]; out.zip = m[2]; parts.pop(); }
+  if (parts.length >= 2) { out.city = parts.pop(); out.street = parts.join(', '); }
+  else if (parts.length === 1) out.street = parts[0];
+  return out;
+}
+async function googleJson(url) {
+  const res = await fetchWithTimeout(url, { headers: { 'User-Agent': APP_UA } }, 30000);
+  if (!res.ok) throw new Error(`Google Places API request failed (HTTP ${res.status})`);
+  const data = await res.json();
+  if (data.status && !['OK','ZERO_RESULTS'].includes(data.status)) {
+    throw new Error(`Google Places API: ${data.status}${data.error_message ? ' - ' + data.error_message : ''}`);
+  }
+  return data;
+}
+async function findGoogle(niche, location, limit, googleKey, onStage, country = 'USA') {
+  if (!googleKey) {
+    throw new Error('Google Places API Key is empty. Paste your Google Places API Key in the Find Businesses section, or choose Free Source.');
+  }
+  const base = process.env.SBWR_GOOGLE_BASE || 'https://maps.googleapis.com/maps/api/place';
+  const found = [];
+  const seen = new Set();
+  let pageToken = '';
+  let pages = 0;
+  while (found.length < limit && pages < 3) {
+    pages++;
+    const url = pageToken
+      ? `${base}/textsearch/json?pagetoken=${encodeURIComponent(pageToken)}&key=${encodeURIComponent(googleKey)}`
+      : `${base}/textsearch/json?query=${encodeURIComponent(`${niche} in ${location}, ${country}`)}&key=${encodeURIComponent(googleKey)}`;
+    const data = await googleJson(url);
+    onStage(`Google Places page ${pages}: ${(data.results || []).length} places`);
+    for (const place of data.results || []) {
+      if (found.length >= limit) break;
+      const detailUrl = `${base}/details/json?place_id=${encodeURIComponent(place.place_id)}&fields=name,website,formatted_phone_number,formatted_address&key=${encodeURIComponent(googleKey)}`;
+      let detail;
+      try { detail = (await googleJson(detailUrl)).result || {}; } catch { continue; }
+      const website = detail.website || '';
+      if (!website) continue;
+      const key = normalizeSiteKey(website);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      found.push({
+        website,
+        seed: { businessName: detail.name || place.name || '', phone: detail.formatted_phone_number || '',
+          ...parseGoogleAddress(detail.formatted_address || place.formatted_address || '') },
+      });
+    }
+    pageToken = data.next_page_token || '';
+    if (!pageToken) break;
+    await sleep(2000); // a fresh page token needs a moment before it works
+  }
+  return found;
+}
+
+
+// ---------------- Find Businesses: Web Search (free) ----------------
+// Note: Google's own search page is not scraped - automated searches there
+// get captcha / IP blocks. DuckDuckGo HTML is tried first, Bing second.
+const BLOCKED_HOSTS = [
+  'yelp.com','tripadvisor.com','facebook.com','instagram.com','twitter.com','x.com',
+  'youtube.com','tiktok.com','linkedin.com','pinterest.com','wikipedia.org','wikimedia.org',
+  'opentable.com','resy.com','grubhub.com','doordash.com','ubereats.com','seamless.com',
+  'restaurantji.com','restaurantguru.com','zomato.com','mapquest.com','yellowpages.com',
+  'bbb.org','chamberofcommerce.com','indeed.com','glassdoor.com','google.com','bing.com',
+  'duckduckgo.com','merriam-webster.com','dictionary.com','thefreedictionary.com',
+  'spanishdict.com','vocabulary.com','definitions.net','cambridge.org','lowes.com',
+  'bestbuy.com','amazon.com','eater.com','timeout.com','thrillist.com','infatuation.com',
+  'foursquare.com','mapcarta.com','openstreetmap.org','apple.com','microsoft.com',
+  'latimes.com','nytimes.com','michelin.com','discoverlosangeles.com','visitcalifornia.com',
+  'cnn.com','bbc.com','bikroy.com','daraz.com.bd','foodpanda.com.bd','pathao.com','hungrynaki.com','shohoz.com','prothomalo.com','thedailystar.net','dhakatribune.com','banglanews24.com','bdjobs.com','ajkerdeal.com','forbes.com','washingtonpost.com','usatoday.com','abc7.com',
+];
+function isBlockedHost(host) {
+  host = host.replace(/^www\./,'').toLowerCase();
+  return BLOCKED_HOSTS.some(b => host === b || host.endsWith('.' + b));
+}
+function candidateFromUrl(raw, title) {
+  try {
+    const u = new URL(raw);
+    if (!/^https?:$/.test(u.protocol) || isBlockedHost(u.hostname)) return null;
+    return { website: u.href, seed: { businessName: '' }, title: title || '' };
+  } catch { return null; }
+}
+async function searchDuckDuckGo(query) {
+  const res = await fetchWithTimeout('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(query), {
+    headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+  }, 25000);
+  if (!res.ok) throw new Error(`DuckDuckGo HTTP ${res.status}`);
+  const html = await res.text();
+  if (/anomaly|captcha/i.test(html) && !html.includes('result__a')) throw new Error('DuckDuckGo blocked the search (captcha)');
+  const out = [];
+  const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    let href = decodeEntities(m[1]);
+    const uddg = href.match(/[?&]uddg=([^&]+)/);
+    if (uddg) href = decodeURIComponent(uddg[1]);
+    const c = candidateFromUrl(href, htmlToText(m[2]));
+    if (c) out.push(c);
+  }
+  return out;
+}
+async function searchBing(query, first = 1, country = 'USA') {
+  const cc = country === 'Bangladesh' ? 'BD' : 'US';
+  const url = `https://www.bing.com/search?mkt=en-${cc}&cc=${cc}&count=20&first=` + first + '&q=' + encodeURIComponent(query);
+  const res = await fetchWithTimeout(url, {
+    headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+  }, 25000);
+  if (!res.ok) throw new Error(`Bing HTTP ${res.status}`);
+  const html = await res.text();
+  const out = [];
+  const blocks = html.match(/<li class="b_algo"[\s\S]*?<\/li>/gi) || [];
+  for (const block of blocks) {
+    const m = block.match(/<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!m) continue;
+    let href = decodeEntities(m[1]);
+    const u = href.match(/[?&]u=a1([^&]+)/);
+    if (u) {
+      try { href = Buffer.from(decodeURIComponent(u[1]), 'base64url').toString('utf8'); } catch { /* keep original */ }
+    }
+    const c = candidateFromUrl(href, htmlToText(m[2]));
+    if (c) out.push(c);
+  }
+  return out;
+}
+async function findWebSearch(niche, location, limit, onStage, country = 'USA') {
+  const place = `${location}, ${country}`;
+  const queries = [
+    `${niche} ${place} official website`,
+    `${niche} in ${place} contact address`,
+    `best ${niche} ${place} official site`,
+    `${niche} ${place} menu reservations`,
+    `${niche} near ${place} contact us`,
+    `top ${niche} in ${place}`,
+    `${place} ${niche} hours address phone`,
+    `${niche} ${place} downtown`,
+  ];
+  const seenDomains = new Set();
+  const found = [];
+  const errors = [];
+  for (const query of queries) {
+    if (found.length >= limit) break;
+    let results = [];
+    try { results = await searchDuckDuckGo(query); }
+    catch (e) { errors.push(String(e.message || e)); }
+    if (!results.length) {
+      try { results = await searchBing(query, 1, country); }
+      catch (e) { errors.push(String(e.message || e)); }
+    }
+    if (limit > 50 && results.length) {
+      try { results = results.concat(await searchBing(query, 11, country), await searchBing(query, 21, country)); }
+      catch { /* extra pages are a bonus */ }
+    }
+    for (const c of results) {
+      const domain = new URL(c.website).hostname.replace(/^www\./,'').toLowerCase();
+      if (seenDomains.has(domain)) continue;
+      seenDomains.add(domain);
+      found.push(c);
+      if (found.length >= limit) break;
+    }
+    onStage(`Web search "${query}" - ${found.length} business websites so far`);
+    await sleep(1500); // stay gentle with the free search engines
+  }
+  if (!found.length && errors.length) {
+    throw new Error('Web Search could not collect websites (' + [...new Set(errors)].join('; ') +
+      '). Try Free Source (OpenStreetMap) or AI Search instead.');
+  }
+  return found;
+}
+
+// ---------------- Find Businesses: AI Search (the 5 API Key slots) ----------------
+// Uses the same 5 API Key slots as AI Settings, with rotation/cooldown, and
+// the model's Google Search grounding tool. Every website the AI returns is
+// fetched and verified before it is accepted - invented or wrong URLs and
+// directory/social sites are dropped. The same research + quality gate then
+// runs on the verified websites, exactly like every other source.
+async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, country = 'USA') {
+  const keys = (Array.isArray(apiKeys) ? apiKeys : []).map(k => String(k || '').trim()).filter(Boolean).slice(0, 5);
+  if (!keys.length) {
+    throw new Error('AI Search needs an API Key. Paste at least one key in AI Settings (5 slots), or choose Web Search (Free) / Free Source.');
+  }
+  const prompt = `Find businesses: list up to ${limit} real ${niche} businesses located in ${location}, ${country} that have their own official website. ` +
+    `Use Google Search to verify each one. Return ONLY a JSON array, no other text, in this shape: ` +
+    `[{"businessName":"...","website":"https://..."}]. ` +
+    `Only official business websites - no Yelp, TripAdvisor, Facebook, Instagram, directories or delivery sites. ` +
+    `Never invent a website address; if unsure, leave the business out.`;
+  const failures = [];
+  for (let slot = 0; slot < keys.length; slot++) {
+    const key = keys[slot];
+    if ((keyCooldownUntil.get(key) || 0) > Date.now()) { failures.push(`API Key ${slot + 1}: cooling down after hitting its limit - wait about 10 minutes or use another slot`); continue; }
+    try {
+      onStage(`AI Search with API Key slot ${slot + 1}...`);
+      const r = await callGemini(key, {
+        contents: [{ parts: [{ text: prompt }] }],
+        tools: [{ google_search: {} }],
+      }, 'search', 90000);
+      if (!r.ok) {
+        failures.push(`API Key ${slot + 1}: ${r.status === 0 ? r.message : classifyAiError(r.status, r.message)}` +
+          (r.tried.length > 1 ? ' Models tried: ' + r.tried.join('; ') : ''));
+        if (r.status === 429 || r.status === 403) keyCooldownUntil.set(key, Date.now() + 10 * 60 * 1000);
+        continue;
+      }
+      onStage(`AI Search answered with model ${r.model}. Verifying websites...`);
+      const data = r.data;
+      const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+      let items = [];
+      const jsonMatch = text.match(/\[[\s\S]*\]/);
+      if (jsonMatch) { try { items = JSON.parse(jsonMatch[0]); } catch { items = []; } }
+      if (!items.length) {
+        const urls = text.match(/https?:\/\/[^\s"'\)\]]+/g) || [];
+        items = urls.map(u => ({ website: u.replace(/[.,;]+$/, '') }));
+      }
+      // Grounding sources as a fallback if the model listed no URLs in text.
+      if (!items.length) {
+        const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+        items = chunks.map(c => ({ businessName: c?.web?.title || '', website: c?.web?.uri || '' })).filter(i => i.website);
+      }
+      if (!items.length) { failures.push(`API Key ${slot + 1}: AI replied but returned no websites for this niche/location`); continue; }
+      const seenDomains = new Set();
+      const verified = [];
+      for (const item of items) {
+        if (verified.length >= limit) break;
+        const c = candidateFromUrl(String(item.website || '').trim(), String(item.businessName || ''));
+        if (!c) {
+          if (item.website) onSkip({ website: String(item.website), reason: 'Dropped before research - directory/social or invalid website' });
+          continue;
+        }
+        const domain = new URL(c.website).hostname.replace(/^www\./,'').toLowerCase();
+        if (seenDomains.has(domain)) continue;
+        seenDomains.add(domain);
+        try {
+          const page = await fetchPage(c.website, 15000); // verify it really exists
+          verified.push({ website: page.finalUrl, seed: { businessName: String(item.businessName || '').trim() } });
+          onStage(`AI Search: verified ${verified.length} websites so far`);
+        } catch (e) {
+          onSkip({ website: c.website, reason: 'Dropped before research - website could not be verified (' + String(e.message || e) + ')' });
+        }
+      }
+      if (verified.length) return verified;
+      failures.push(`API Key ${slot + 1}: websites returned could not be verified (wrong/invented links are dropped)`);
+    } catch (e) {
+      failures.push(`API Key ${slot + 1}: network problem (${String(e.message || e)}) - check your internet connection`);
+    }
+  }
+  throw new Error('AI Search could not collect websites. Reason: ' + failures.join(' | ') +
+    ' What to do: press Test beside each API Key in AI Settings to see which keys work, fix or replace bad keys, or choose Web Search (Free) - it needs no key.');
+}
+
+// ---------------- Jobs ----------------
+const jobs = new Map();
+function newJob(kind, total) {
+  const id = Math.random().toString(36).slice(2, 10);
+  const job = { id, kind, total, done: 0, finished: false, results: [], stage: '',
+    found: 0, researched: 0, kept: 0, skipped: 0, skipReasons: [], error: '',
+    startedAt: Date.now(), elapsedSec: 0 };
+  jobs.set(id, job);
+  return job;
+}
+async function runBatchJob(job, urls, apiKeys, concurrency = 12) {
+  job.results = new Array(urls.length).fill(null);
+  let idx = 0;
+  async function worker() {
+    while (idx < urls.length) {
+      const my = idx++;
+      try { job.results[my] = await researchSite(urls[my], apiKeys); }
+      catch (e) {
+        job.results[my] = { url: urls[my], ok: false, error: String(e.message || e), foundCount: 0,
+          totalFields: FIELDS.length, missing: [...FIELDS], at: new Date().toISOString() };
+      }
+      job.done++;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, urls.length) }, worker));
+  const data = loadData();
+  data.history = [...job.results.filter(r => r && r.ok), ...data.history].slice(0, 500);
+  saveData(data);
+  job.elapsedSec = Math.round((Date.now() - job.startedAt) / 100) / 10;
+  job.finished = true;
+}
+async function runFindJob(job, { niche, location, country = 'USA', limit, source, googleKey, apiKeys, concurrency = 12 }) {
+  try {
+    const sourceNames = { google: 'Google Places API', free: 'Free Source (OpenStreetMap)',
+      web: 'Web Search (Free)', ai: 'AI Search (API Keys)' };
+    job.stage = 'Searching ' + (sourceNames[source] || source) + '...';
+    const onStage = s => { job.stage = s; };
+    const onSkip = s => { job.skipped++; job.skipReasons.push(s); };
+    const candidates = source === 'google' ? await findGoogle(niche, location, limit, googleKey, onStage, country)
+      : source === 'web' ? await findWebSearch(niche, location, limit, onStage, country)
+      : source === 'ai' ? await findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, country)
+      : await findFree(niche, location, limit, onStage, country);
+    job.found = candidates.length;
+    job.total = candidates.length;
+    job.stage = candidates.length
+      ? `Found ${candidates.length} businesses with a website. Researching each website...`
+      : 'No businesses with a website were found for this niche and location.';
+    const existing = new Set(loadData().history.map(h => domainKey(h.finalUrl || h.url)));
+    const keptRows = [];
+    let idx = 0;
+    async function worker() {
+      while (idx < candidates.length) {
+        const c = candidates[idx++];
+        const key = domainKey(c.website);
+        if (existing.has(key)) {
+          job.skipped++;
+          job.skipReasons.push({ website: c.website, reason: 'Duplicate - already in your list' });
+          job.done++;
+          continue;
+        }
+        existing.add(key);
+        try {
+          const row = await researchSite(c.website, apiKeys,
+            { ...c.seed, city: c.seed?.city || (country === 'Bangladesh' ? location : ''), source: sourceNames[source] || source, niche, searchLocation: location, country });
+          job.researched++;
+          const missingGate = gateFieldsFor(country).filter(f => !row[f]);
+          if (missingGate.length) {
+            job.skipped++;
+            job.skipReasons.push({ website: c.website,
+              reason: 'Incomplete - missing ' + missingGate.map(f => FIELD_LABELS[f]).join(', ') });
+          } else {
+            keptRows.push(row);
+            job.kept++;
+          }
+        } catch (e) {
+          job.researched++;
+          job.skipped++;
+          job.skipReasons.push({ website: c.website, reason: 'Website could not be read: ' + String(e.message || e) });
+        }
+        job.done++;
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(candidates.length, 1)) }, worker));
+    if (keptRows.length) {
+      const data = loadData();
+      data.history = [...keptRows, ...data.history].slice(0, 500);
+      saveData(data);
+    }
+    job.results = keptRows;
+    job.stage = `Done. Found ${job.found}, researched ${job.researched}, kept ${job.kept}, skipped ${job.skipped}.`;
+  } catch (e) {
+    job.error = String(e.message || e);
+    job.stage = job.error;
+  }
+  job.elapsedSec = Math.round((Date.now() - job.startedAt) / 100) / 10;
+  job.finished = true;
+}
+
+// ---------------- Excel (.xlsx) export, no dependencies ----------------
+const CRC_TABLE = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(buf) { let c = 0xFFFFFFFF; for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zipStore(files) {
+  const chunks = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name), crc = crc32(f.data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(f.data.length, 18); local.writeUInt32LE(f.data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    chunks.push(local, name, f.data);
+    const cen = Buffer.alloc(46);
+    cen.writeUInt32LE(0x02014b50, 0); cen.writeUInt16LE(20, 4); cen.writeUInt16LE(20, 6);
+    cen.writeUInt32LE(crc, 16); cen.writeUInt32LE(f.data.length, 20); cen.writeUInt32LE(f.data.length, 24);
+    cen.writeUInt16LE(name.length, 28); cen.writeUInt32LE(offset, 42);
+    central.push(cen, name);
+    offset += 30 + name.length + f.data.length;
+  }
+  const cenBuf = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(cenBuf.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...chunks, cenBuf, end]);
+}
+const xmlEsc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function colName(i) { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
+function buildXlsx(rows) {
+  const headers = ['Website', ...FIELDS.map(f => FIELD_LABELS[f]), 'Found', 'Missing'];
+  const all = [headers, ...rows.map(r => [r.finalUrl || r.url || '', ...FIELDS.map(k => r[k] || ''),
+    `${r.foundCount ?? 0}/${r.totalFields ?? 9}`, (r.missing || []).join(', ')])];
+  const widths = [34,26,26,28,18,34,16,10,12,16,10,24];
+  const sheetRows = all.map((row, ri) => `<row r="${ri + 1}">` + row.map((v, ci) =>
+    `<c r="${colName(ci)}${ri + 1}" t="inlineStr"${ri === 0 ? ' s="1"' : ''}><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`).join('') + '</row>').join('');
+  const cols = widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('');
+  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${cols}</cols><sheetData>${sheetRows}</sheetData></worksheet>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>` +
+    `<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>` +
+    `<fill><patternFill patternType="solid"><fgColor rgb="FF5B3DF0"/></patternFill></fill></fills>` +
+    `<borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+    `<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
+    `<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs></styleSheet>`;
+  return zipStore([
+    { name: '[Content_Types].xml', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`) },
+    { name: '_rels/.rels', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`) },
+    { name: 'xl/workbook.xml', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Business List" sheetId="1" r:id="rId1"/></sheets></workbook>`) },
+    { name: 'xl/_rels/workbook.xml.rels', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`) },
+    { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheet) },
+    { name: 'xl/styles.xml', data: Buffer.from(styles) },
+  ]);
+}
+
+// ---------------- HTTP ----------------
+function sendJson(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
+}
+function readBody(req) {
+  return new Promise(resolve => {
+    let b = '';
+    req.on('data', c => { b += c; if (b.length > 2000000) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } });
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, `http://127.0.0.1:${PORT}`);
+  try {
+    if (u.pathname === '/' || u.pathname === '/index.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(fs.readFileSync(path.join(HERE, 'public', 'index.html')));
+    }
+    if (u.pathname === '/api/research' && req.method === 'POST') {
+      const body = await readBody(req);
+      const urls = (Array.isArray(body.urls) ? body.urls : String(body.urls || '').split(/\s+/))
+        .map(s => String(s).trim()).filter(Boolean).slice(0, 1000);
+      if (!urls.length) return sendJson(res, 400, { error: 'Website list is empty' });
+      const seenD = new Set();
+      const uniqueUrls = urls.filter(u => { const d = domainKey(u); if (seenD.has(d)) return false; seenD.add(d); return true; });
+      const job = newJob('batch', uniqueUrls.length);
+      const conc = [8, 12, 20].includes(Number(body.concurrency)) ? Number(body.concurrency) : 12;
+      runBatchJob(job, uniqueUrls, Array.isArray(body.apiKeys) ? body.apiKeys.slice(0, 5) : [body.apiKey], conc);
+      return sendJson(res, 200, { jobId: job.id, total: job.total });
+    }
+    if (u.pathname === '/api/find' && req.method === 'POST') {
+      const body = await readBody(req);
+      const niche = String(body.customNiche || '').trim() || String(body.niche || '').trim();
+      const location = String(body.location || '').trim();
+      const country = body.country === 'Bangladesh' ? 'Bangladesh' : 'USA';
+      const source = ['google','web','ai','free'].includes(body.source) ? body.source : 'free';
+      const limit = [20, 50, 100, 500, 1000].includes(Number(body.limit)) ? Number(body.limit) : 20;
+      if (!niche) return sendJson(res, 400, { error: 'Choose a niche or type a custom niche' });
+      if (!location) return sendJson(res, 400, { error: 'Type a location, for example Los Angeles' });
+      if (source === 'google' && !String(body.googleKey || '').trim()) {
+        return sendJson(res, 400, { error: 'Google Places API Key is empty. Paste your Google Places API Key, or choose Free Source.' });
+      }
+      if (source === 'ai' && !(Array.isArray(body.apiKeys) && body.apiKeys.some(k => String(k || '').trim()))) {
+        return sendJson(res, 400, { error: 'AI Search needs an API Key. Paste at least one key in AI Settings (5 slots), or choose Web Search (Free) / Free Source.' });
+      }
+      const job = newJob('find', 0);
+      runFindJob(job, { niche, location, country, limit, source,
+        googleKey: String(body.googleKey || '').trim(),
+        concurrency: [8, 12, 20].includes(Number(body.concurrency)) ? Number(body.concurrency) : 12,
+        apiKeys: Array.isArray(body.apiKeys) ? body.apiKeys.slice(0, 5) : [] });
+      return sendJson(res, 200, { jobId: job.id });
+    }
+    if (u.pathname === '/api/job') {
+      const job = jobs.get(u.searchParams.get('id'));
+      if (!job) return sendJson(res, 404, { error: 'Job not found' });
+      return sendJson(res, 200, { ...job, elapsedSec: job.finished ? job.elapsedSec : Math.round((Date.now() - job.startedAt) / 100) / 10 });
+    }
+    if (u.pathname === '/api/export-xlsx' && req.method === 'POST') {
+      const body = await readBody(req);
+      const rows = Array.isArray(body.rows) ? body.rows : loadData().history;
+      res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': 'attachment; filename="website-research.xlsx"' });
+      return res.end(buildXlsx(rows));
+    }
+    if (u.pathname === '/api/test-key' && req.method === 'POST') {
+      const body = await readBody(req);
+      const key = String(body.key || '').trim();
+      if (!key) return sendJson(res, 400, { ok: false, message: 'No API Key in this slot. Paste a key first, then press Test.' });
+      return sendJson(res, 200, await testApiKey(key));
+    }
+
+    if (u.pathname === '/api/pdf-editor/start' && req.method === 'POST') {
+      const body = await readBody(req);
+      const keys = (Array.isArray(body.apiKeys) ? body.apiKeys : []).map(k => String(k || '').trim()).slice(0, 5);
+      const edDir = path.join(HERE, 'pdf-editor');
+      try { fs.writeFileSync(path.join(edDir, '.shared-api-keys.json'), JSON.stringify(keys), { mode: 0o600 }); } catch {}
+      const url = 'http://127.0.0.1:8792/';
+      const alive = async () => { try { const r = await fetch(url, { signal: AbortSignal.timeout(1500) }); return r.ok; } catch { return false; } };
+      if (!(await alive())) {
+        const cands = [path.join(edDir,'venv','Scripts','python.exe'), path.join(edDir,'venv','bin','python'),
+                       'python', 'py', 'python3'].filter(c => !c.includes(path.sep) || fs.existsSync(c));
+        let started = false;
+        for (const py of cands) {
+          try {
+            const child = spawn(py, ['app.py','--port','8792','--no-browser'], { cwd: edDir, detached: true, stdio: 'ignore' });
+            child.unref(); started = true; break;
+          } catch {}
+        }
+        if (!started) return sendJson(res, 500, { error: 'Python was not found. Install Python from python.org (tick "Add python.exe to PATH"), then run START.bat again.' });
+        for (let i = 0; i < 40 && !(await alive()); i++) await new Promise(r => setTimeout(r, 500));
+        if (!(await alive())) return sendJson(res, 500, { error: 'PDF Editor did not start. Run START.bat once so first-time setup can install its library, then try Upload PDF again.' });
+      }
+      return sendJson(res, 200, { ok: true, url });
+    }
+
+    if (u.pathname === '/api/check-update' && req.method === 'POST') {
+      let local = { version: '1.5.0' };
+      try { local = JSON.parse(fs.readFileSync(path.join(HERE,'version.json'),'utf8')); } catch {}
+      try {
+        const r = await fetch(local.update_url, { signal: AbortSignal.timeout(10000) });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const remote = await r.json();
+        const newer = String(remote.version||'') !== String(local.version||'') &&
+          String(remote.version).localeCompare(String(local.version), undefined, {numeric:true}) > 0;
+        return sendJson(res, 200, { ok:true, current: local.version, latest: remote.version,
+          updateAvailable: newer, zipUrl: remote.zip_url || local.zip_url || '' });
+      } catch(e) {
+        return sendJson(res, 200, { ok:false, current: local.version,
+          message: 'Could not check for updates (' + String(e.message||e) + '). If the GitHub repo is private, the update check needs the repo update file to be reachable.' });
+      }
+    }
+    if (u.pathname === '/api/apply-update' && req.method === 'POST') {
+      const body = await readBody(req);
+      const zipUrl = String(body.zipUrl || '');
+      if (!/^https:\/\//.test(zipUrl)) return sendJson(res, 400, { error: 'No update download link.' });
+      try {
+        const r = await fetch(zipUrl, { signal: AbortSignal.timeout(120000) });
+        if (!r.ok) throw new Error('Download failed HTTP ' + r.status);
+        const buf = Buffer.from(await r.arrayBuffer());
+        const stamp = new Date().toISOString().replace(/[:.]/g,'-');
+        const backupDir = path.join(HERE, 'backup-' + stamp);
+        fs.mkdirSync(backupDir, { recursive:true });
+        for (const f of ['server.mjs','version.json','START.bat','README.txt'])
+          if (fs.existsSync(path.join(HERE,f))) fs.copyFileSync(path.join(HERE,f), path.join(backupDir,f));
+        if (fs.existsSync(path.join(HERE,'public'))) fs.cpSync(path.join(HERE,'public'), path.join(backupDir,'public'), {recursive:true});
+        if (fs.existsSync(path.join(HERE,'pdf-editor','app.py'))) {
+          fs.mkdirSync(path.join(backupDir,'pdf-editor'), {recursive:true});
+          fs.copyFileSync(path.join(HERE,'pdf-editor','app.py'), path.join(backupDir,'pdf-editor','app.py'));
+        }
+        const zipPath = path.join(HERE, '.update.zip');
+        fs.writeFileSync(zipPath, buf);
+        const tmpDir = path.join(HERE, '.update-tmp');
+        fs.rmSync(tmpDir, { recursive:true, force:true }); fs.mkdirSync(tmpDir);
+        await new Promise((resolve, reject) => {
+          const cmd = process.platform === 'win32' ? 'powershell' : 'unzip';
+          const args = process.platform === 'win32'
+            ? ['-NoProfile','-Command', `Expand-Archive -Force '${zipPath}' '${tmpDir}'`]
+            : ['-o','-q', zipPath, '-d', tmpDir];
+          execFile(cmd, args, e => e ? reject(e) : resolve());
+        });
+        // find extracted root (folder containing server.mjs)
+        let src = tmpDir;
+        if (!fs.existsSync(path.join(src,'server.mjs'))) {
+          for (const d of fs.readdirSync(tmpDir)) if (fs.existsSync(path.join(tmpDir,d,'server.mjs'))) { src = path.join(tmpDir,d); break; }
+        }
+        const preserve = new Set(['data.json','.shared-api-keys.json','.update.zip','.update-tmp']);
+        for (const entry of fs.readdirSync(src)) {
+          if (preserve.has(entry) || entry.startsWith('backup-')) continue;
+          if (entry === 'pdf-editor') {
+            for (const sub of fs.readdirSync(path.join(src,entry))) {
+              if (['venv','projects','.env','.shared-api-keys.json','.gemini-keys.json'].includes(sub)) continue;
+              fs.cpSync(path.join(src,entry,sub), path.join(HERE,entry,sub), {recursive:true, force:true});
+            }
+          } else fs.cpSync(path.join(src,entry), path.join(HERE,entry), {recursive:true, force:true});
+        }
+        fs.rmSync(tmpDir, { recursive:true, force:true }); fs.rmSync(zipPath, { force:true });
+        return sendJson(res, 200, { ok:true, message:'Update installed. Close this software window and run START.bat again. Your business list and API Keys were kept. Backup saved in ' + path.basename(backupDir) });
+      } catch(e) { return sendJson(res, 500, { error: 'Update failed: ' + String(e.message||e) + '. Your current version was not changed (backup kept if created).' }); }
+    }
+    if (u.pathname === '/api/history') return sendJson(res, 200, loadData());
+    if (u.pathname === '/api/update' && req.method === 'POST') {
+      const body = await readBody(req);
+      const data = loadData();
+      const item = data.history.find(h => h.at === body.at && h.url === body.url) || data.history.find(h => h.url === body.url);
+      if (!item) return sendJson(res, 404, { error: 'Record not found' });
+      for (const f of FIELDS) if (body.fields && f in body.fields) item[f] = String(body.fields[f] || '').trim();
+      item.foundCount = FIELDS.filter(f => item[f]).length;
+      item.missing = FIELDS.filter(f => !item[f]);
+      item.editedAt = new Date().toISOString();
+      saveData(data);
+      return sendJson(res, 200, { ok: true, item });
+    }
+    if (u.pathname === '/api/history/clear' && req.method === 'POST') {
+      saveData({ history: [] });
+      return sendJson(res, 200, { ok: true });
+    }
+    res.writeHead(404); res.end('Not found');
+  } catch (e) { sendJson(res, 500, { error: String(e.message || e) }); }
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`SB Website Research v1.5 is running: http://127.0.0.1:${PORT}`);
+});

@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SB Website Research — PC App</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui,"Segoe UI",Roboto,sans-serif; background:#f4f6fb; color:#141a2e; display:flex; min-height:100vh; }
+  aside { width:248px; flex:0 0 248px; background:linear-gradient(180deg,#0b1026,#111736 60%,#0b1026); color:#dfe6ff; padding:22px 16px; position:sticky; top:0; height:100vh; display:flex; flex-direction:column; }
+  .brand { display:flex; gap:12px; align-items:center; margin-bottom:30px; }
+  .logoMark { width:42px;height:42px;border-radius:12px;display:grid;place-items:center;font-weight:900;font-size:19px;color:#1a1206;
+    background:linear-gradient(135deg,#ffd76a,#ffb347 55%,#ff7ad9); box-shadow:0 8px 22px rgba(255,183,71,.45); }
+  .brand b { font-size:17px; display:block; line-height:1.15; }
+  .brand span { font-size:12px; color:#93a2d8; }
+  nav a { display:flex; justify-content:space-between; align-items:center; color:#c6d0f5; text-decoration:none;
+    padding:12px 14px; border-radius:12px; margin-bottom:6px; font-weight:600; font-size:15px; }
+  nav a.active { background:linear-gradient(92deg,#2a3570,#3a2d7a); color:#fff; box-shadow:inset 0 1px 0 rgba(255,255,255,.15); }
+  nav a:hover { background:rgba(255,255,255,.08); color:#fff; }
+  .countPill { background:rgba(255,255,255,.14); border-radius:99px; padding:1px 9px; font-size:12px; }
+  .vault { margin-top:26px; border:1px solid rgba(170,180,232,.3); background:rgba(255,255,255,.05);
+    border-radius:14px; padding:14px; font-size:13px; color:#aebadd; line-height:1.55; }
+  .vault b { color:#fff; display:block; margin-bottom:4px; }
+  .sideFoot { margin-top:auto; font-size:12px; color:#7282b8; }
+  main { flex:1; padding:26px 30px 60px; min-width:0; }
+  .topbar { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; margin-bottom:20px; }
+  h1 { font-size:30px; font-weight:800; }
+  .subtitle { color:#5c6a94; margin-top:4px; }
+  .topBtns { display:flex; gap:10px; flex-wrap:wrap; }
+  button { border:0; cursor:pointer; font-family:inherit; font-weight:800; font-size:15px; padding:12px 22px; border-radius:12px;
+    color:#fff; background:linear-gradient(92deg,#5b3df0,#7a3df0); box-shadow:0 8px 22px rgba(91,61,240,.35); transition:transform .12s; }
+  button:hover { transform:translateY(-1px); }
+  button:disabled { opacity:.55; cursor:wait; }
+  button.light { background:#e9edff; color:#3a2d9e; box-shadow:none; }
+  button.gold { background:linear-gradient(92deg,#ffb347,#ff8a3d); color:#241203; box-shadow:0 8px 22px rgba(255,160,60,.4); }
+  button.green { background:linear-gradient(92deg,#0d9e6e,#12b981); box-shadow:0 8px 22px rgba(18,185,129,.35); }
+  button.small { padding:8px 14px; font-size:13px; border-radius:10px; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:16px; margin-bottom:18px; }
+  .stat { background:#fff; border:1px solid #e3e8f5; border-radius:18px; padding:18px 20px; box-shadow:0 6px 20px rgba(20,30,80,.05); }
+  .stat .k { font-size:12px; letter-spacing:1.2px; color:#7a87ad; font-weight:800; }
+  .stat .n { font-size:36px; font-weight:900; margin:6px 0 2px; }
+  .stat .d { color:#7a87ad; font-size:13px; }
+  .grid2 { display:grid; grid-template-columns:1.9fr 1fr; gap:18px; margin-bottom:18px; }
+  @media (max-width:980px){ .grid2{grid-template-columns:1fr} aside{display:none} }
+  .card { background:#fff; border:1px solid #e3e8f5; border-radius:18px; padding:22px; box-shadow:0 6px 20px rgba(20,30,80,.05); margin-bottom:18px; }
+  .card h3 { font-size:18px; margin-bottom:6px; }
+  .card p { color:#5c6a94; font-size:14px; margin-bottom:14px; line-height:1.6; }
+  textarea, input, select { width:100%; border:1.5px solid #c9d4f2; border-radius:12px; padding:12px 14px;
+    font-size:15px; font-family:inherit; outline:none; background:#fbfcff; color:#141a2e; }
+  textarea:focus, input:focus, select:focus { border-color:#5b3df0; box-shadow:0 0 0 3px rgba(91,61,240,.15); }
+  textarea { min-height:128px; resize:vertical; }
+  label.flabel { font-size:13px; font-weight:700; color:#5c6a94; display:block; margin-bottom:5px; }
+  .slots { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin-bottom:14px; }
+  .findGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:14px; margin-bottom:14px; }
+  .sourceRow { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+  .sourceOpt { flex:1 1 240px; border:1.5px solid #c9d4f2; border-radius:14px; padding:14px 16px; cursor:pointer; background:#fbfcff; }
+  .sourceOpt.sel { border-color:#5b3df0; background:#f0ecff; box-shadow:0 0 0 3px rgba(91,61,240,.15); }
+  .sourceOpt b { display:block; margin-bottom:3px; }
+  .sourceOpt span { color:#5c6a94; font-size:13px; line-height:1.5; display:block; }
+  #googleKeyWrap { display:none; margin-bottom:14px; }
+  .progressWrap { display:none; margin-top:16px; }
+  .barOuter { height:14px; border-radius:99px; background:#e9edff; overflow:hidden; }
+  .barInner { height:100%; width:0%; background:linear-gradient(92deg,#12b981,#3d8bff,#ff7ad9); transition:width .4s; }
+  .progressText { margin-top:8px; font-weight:700; color:#0d7a55; line-height:1.6; }
+  .skipBox { display:none; margin-top:12px; background:#fff8ec; border:1px solid #f2dfae; border-radius:12px; padding:12px 16px; font-size:13px; color:#7a5a00; line-height:1.7; max-height:220px; overflow:auto; }
+  .searchRow { display:flex; gap:12px; margin-bottom:8px; }
+  .searchRow select { width:220px; flex:0 0 220px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th { text-align:left; font-size:11px; letter-spacing:1.2px; color:#7a87ad; padding:12px 10px; border-bottom:2px solid #e3e8f5; }
+  td { padding:13px 10px; border-bottom:1px solid #eef1fa; vertical-align:top; }
+  tr:hover td { background:#f8faff; }
+  .bname { font-weight:800; font-size:15px; }
+  .muted { color:#7a87ad; font-size:12.5px; word-break:break-all; }
+  .status { font-weight:800; font-size:12px; padding:4px 11px; border-radius:99px; white-space:nowrap; }
+  .st-full { background:#dcf7ea; color:#0d7a55; }
+  .st-part { background:#fff3d6; color:#9a6b00; }
+  .st-fail { background:#ffe1e6; color:#b81f3e; }
+  .emptyNote { color:#7a87ad; padding:22px 6px; text-align:center; }
+  .overlay { display:none; position:fixed; inset:0; background:rgba(10,14,40,.55); backdrop-filter:blur(3px); z-index:50;
+    align-items:center; justify-content:center; padding:18px; }
+  .overlay.open { display:flex; }
+  .modal { background:#fff; border-radius:20px; max-width:760px; width:100%; max-height:92vh; overflow:auto; padding:26px;
+    box-shadow:0 30px 80px rgba(0,0,0,.4); border-top:6px solid #ffb347; }
+  .modal h3 { font-size:21px; margin-bottom:4px; }
+  .editGrid { display:grid; grid-template-columns:1fr 1fr; gap:13px; margin:16px 0; }
+  @media (max-width:640px){ .editGrid{grid-template-columns:1fr} }
+  .modalBtns { display:flex; gap:10px; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand">
+    <div class="logoMark">SB</div>
+    <div><b>SB Website<br>Research</b><span>PC App · v1.5</span></div>
+  </div>
+  <nav>
+    <a href="#" class="active">🏠 Dashboard</a>
+    <a href="#findCard">🧭 Find Businesses</a>
+    <a href="#queueCard">📋 Business List <span class="countPill" id="sideCount">0</span></a>
+    <a href="#batchCard">🔍 Batch Research</a>
+    <a href="#aiCard">🔑 API Key Settings</a>
+    <a href="#" id="uploadPdfSide">📄 Upload PDF</a>
+    <a href="#" id="checkUpdateSide">⬆️ Check for Update</a>
+  </nav>
+  <div class="vault"><b>🔒 Local data vault</b>All business data stays on this PC. Nothing is uploaded anywhere.</div>
+  <div class="sideFoot">SB Website Research<br>For collecting business details only</div>
+</aside>
+
+<main>
+  <div class="topbar">
+    <div>
+      <h1>Business List</h1>
+      <div class="subtitle">Find businesses by niche and location, or research your own website list — name, legal name, email, phone and address, saved on this PC.</div>
+    </div>
+    <div class="topBtns">
+      <button class="light" id="csvBtn">⬇️ Export CSV</button>
+      <button class="green" id="xlsxBtn">⬇️ Excel Download</button>
+      <button class="light" id="jsonBtn">⬇️ JSON</button>
+      <button class="light" id="uploadPdfTop">📄 Upload PDF</button>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="k">TOTAL BUSINESSES</div><div class="n" id="stTotal">0</div><div class="d">In your list</div></div>
+    <div class="stat"><div class="k">INCOMPLETE</div><div class="n" id="stPart">0</div><div class="d">Some details are missing</div></div>
+    <div class="stat"><div class="k">COMPLETE</div><div class="n" id="stFull">0</div><div class="d">Almost all details found</div></div>
+    <div class="stat"><div class="k">EDITED / VERIFIED</div><div class="n" id="stEdited">0</div><div class="d">Fixed and saved by you</div></div>
+  </div>
+
+  <div class="card" id="findCard">
+    <h3>🧭 Find Businesses</h3>
+    <p>Choose a country, niche and city/district, then press <b>Get Started</b>. Businesses with a website are collected automatically, each website is researched, and only businesses with full details are saved to your list — for USA: business name, legal name, email, phone, street, city, state and ZIP; for Bangladesh: business name, legal name, email, phone, street and district/city (postal code is kept when shown). The rest are skipped, with the reason shown.</p>
+    <div class="findGrid">
+      <div>
+        <label class="flabel">Niche</label>
+        <select id="niche">
+          <option>Restaurant</option>
+          <option>Coffee Shop</option>
+          <option>Bakery</option>
+          <option>E-commerce Store</option>
+          <option>Gym / Fitness</option>
+          <option>Playground</option>
+          <option>Salon &amp; Spa</option>
+          <option>Hotel</option>
+          <option>Clothing Store</option>
+          <option>Grocery Store</option>
+          <option>Pharmacy</option>
+          <option>Real Estate</option>
+          <option>Car Repair</option>
+          <option>Pet Store</option>
+          <option>Jewelry Store</option>
+        </select>
+      </div>
+      <div>
+        <label class="flabel">Custom niche (optional — overrides the list)</label>
+        <input id="customNiche" placeholder="e.g. Dental Clinic">
+      </div>
+      <div>
+        <label class="flabel">Country</label>
+        <select id="country">
+          <option value="USA" selected>🇺🇸 USA</option>
+          <option value="Bangladesh">🇧🇩 Bangladesh</option>
+        </select>
+      </div>
+      <div id="usaLocWrap">
+        <label class="flabel">City (type to search the list, or write your own)</label>
+        <input id="location" list="usCities" placeholder="e.g. Los Angeles, CA" autocomplete="off">
+        <datalist id="usCities"></datalist>
+      </div>
+      <div id="bdLocWrap" style="display:none">
+        <label class="flabel">District (64 districts)</label>
+        <select id="bdDistrict"></select>
+        <input id="bdCustom" placeholder="Or type a custom location (optional)" style="margin-top:8px">
+      </div>
+      <div>
+        <label class="flabel">How many businesses to find</label>
+        <select id="findLimit">
+          <option value="20" selected>20</option>
+          <option value="50">50</option>
+          <option value="100">100</option>
+          <option value="500">500</option>
+          <option value="1000">1000</option>
+        </select>
+      </div>
+    </div>
+    <label class="flabel">Source — where should businesses be collected from?</label>
+    <div class="sourceRow">
+      <div class="sourceOpt" id="srcAi">
+        <b>🤖 AI Search (API Keys)</b><span style="font-weight:800;color:#7a3df0">Needs: an API Key in AI Settings below</span>
+        <span>Uses your 5 API Keys from AI Settings below (auto-rotate when one hits its limit). AI searches Google and lists official websites; every website is opened and verified before research. Uses your API quota.</span>
+      </div>
+      <div class="sourceOpt" id="srcWeb">
+        <b>🌐 Web Search (Free)</b><span style="font-weight:800;color:#0d7a55">Needs: nothing - no key, no cost</span>
+        <span>Free web search (DuckDuckGo / Bing). No key, no cost. Directory and social sites are removed; result quality can vary.</span>
+      </div>
+      <div class="sourceOpt sel" id="srcFree">
+        <b>🆓 Free Source (OpenStreetMap)</b><span style="font-weight:800;color:#0d7a55">Needs: nothing - no key, no cost</span>
+        <span>Map listings. No key, no cost. Not every business is listed, and fewer of them have a website saved.</span>
+      </div>
+      <div class="sourceOpt" id="srcGoogle">
+        <b>🗺️ Google Places API</b><span style="font-weight:800;color:#9a6b00">Needs: Google Places API Key + billing</span>
+        <span>Google Maps data through the official API. Needs your own Google Places API Key with billing on — Google charges for usage.</span>
+      </div>
+    </div>
+    <p style="margin-bottom:14px">Whichever source you choose, the software then opens every website itself — homepage, contact, about and privacy pages — and checks the original details. Only full details in the right format are saved; the rest are skipped with the reason.</p>
+    <div id="googleKeyWrap">
+      <label class="flabel">Google Places API Key</label>
+      <input type="password" id="googleKey" placeholder="Paste your Google Places API Key">
+    </div>
+    <div class="findGrid">
+      <div>
+        <label class="flabel">Scan speed (websites checked at the same time)</label>
+        <select id="scanSpeed">
+          <option value="8">Normal — 8 at a time (gentlest)</option>
+          <option value="12" selected>Fast — 12 at a time (recommended)</option>
+          <option value="20">Turbo — 20 at a time (some sites may block)</option>
+        </select>
+      </div>
+    </div>
+    <button class="gold" id="findBtn">🚀 Get Started — collect, research &amp; save automatically</button>
+    <p style="margin-top:10px"><b>One click does everything:</b> websites are collected, each website is researched automatically, full details are saved to the Business List below and incomplete ones are skipped. You do not need to copy anything or press any other button — just wait for the summary.</p>
+    <div class="progressWrap" id="findProgressWrap">
+      <div class="barOuter"><div class="barInner" id="findBar"></div></div>
+      <div class="progressText" id="findProgressText" style="font-size:17px"></div>
+      <div id="findSummary" style="display:none;margin-top:14px;background:#dcf7ea;border:1px solid #9fe3c3;border-radius:14px;padding:16px 18px;line-height:1.7"></div>
+      <div class="skipBox" id="skipBox"></div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card" id="batchCard" style="margin-bottom:0">
+      <h3>Batch Research</h3>
+      <p>Paste your website list, one per line — up to 1000 at a time. Duplicate domains are removed automatically, and many websites are scanned in parallel (scan speed is set in Find Businesses above). Business name, legal name, email, phone and address will be extracted and saved. Anything not found is never made up.</p>
+      <textarea id="urls" placeholder="https://example.com&#10;https://another-business.com"></textarea>
+      <div style="margin-top:14px"><button id="startBtn">🔍 Research all &amp; save</button></div>
+      <div class="progressWrap" id="progressWrap">
+        <div class="barOuter"><div class="barInner" id="bar"></div></div>
+        <div class="progressText" id="progressText"></div>
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:0">
+      <h3>How it works</h3>
+      <p>1. Find Businesses collects websites by niche + location, or paste your own list.<br>
+         2. Each website's homepage, contact, about and privacy pages are read.<br>
+         3. Name, legal name, email, phone, street, city, state, ZIP and country are extracted.<br>
+         4. Found businesses must have full details to be saved; the rest are skipped with a reason.<br>
+         5. Any field can be <b>edited</b> and saved by you, then download CSV / Excel / JSON.</p>
+      <p style="margin-bottom:0">This software only collects details — it does not open any account or Page, and does not auto-fill any form.</p>
+    </div>
+  </div>
+
+  <div class="card" id="aiCard">
+    <h3>AI Settings</h3>
+    <p>Optional. If a website has incomplete details, AI reads the page text and fills in only real details — never made up. There are <b>5 API Key slots</b>: when one hits its limit, the next one is used automatically. Keys stay on this PC only.</p>
+    <div class="slots" id="slots"></div>
+    <button class="light" id="saveKeysBtn">💾 Save API Keys</button>
+    <span id="keyStatus" class="muted" style="margin-left:10px"></span>
+  </div>
+
+  <div class="card" id="queueCard">
+    <h3>Business List</h3>
+    <p>View each business, edit and fix anything if needed, then download or copy.</p>
+    <div class="searchRow">
+      <input id="search" placeholder="🔎 Search by business, email, city...">
+      <select id="statusFilter">
+        <option value="">All Statuses</option>
+        <option value="full">Complete</option>
+        <option value="part">Incomplete</option>
+        <option value="fail">Fail</option>
+      </select>
+    </div>
+    <div style="overflow-x:auto">
+    <table>
+      <thead><tr><th>BUSINESS</th><th>LEGAL / CONTACT</th><th>ADDRESS</th><th>STATUS</th><th>ACTION</th></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+    </div>
+    <div class="emptyNote" id="emptyNote">No businesses yet. Use Find Businesses above, or paste a website list and start researching.</div>
+    <div style="margin-top:14px; display:flex; gap:10px; flex-wrap:wrap">
+      <button class="light small" id="copyAllBtn">📋 Copy All</button>
+      <button class="light small" id="clearBtn">🗑️ Clear List</button>
+    </div>
+  </div>
+</main>
+
+<div class="overlay" id="overlay">
+  <div class="modal">
+    <h3>✏️ Edit Details</h3>
+    <div class="muted" id="editUrl"></div>
+    <div class="editGrid" id="editGrid"></div>
+    <div class="modalBtns">
+      <button class="gold" id="editSaveBtn">💾 Save</button>
+      <button class="light" id="editCopyBtn">📋 Copy</button>
+      <button class="light" id="editCloseBtn">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const FIELDS = [
+  ['businessName','Business Name'], ['legalName','Legal Name'],
+  ['email','Email'], ['phone','Phone'],
+  ['street','Street Address'], ['city','City'],
+  ['state','State / District'], ['zip','ZIP / Postal Code'], ['country','Country'],
+];
+let allRows = [];
+let editing = null;
+let findSource = 'free';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// 5 API Key slots (AI fill)
+const savedKeys = JSON.parse(localStorage.getItem('sbwr_api_keys') || '[]');
+$('slots').innerHTML = [1,2,3,4,5].map(i =>
+  `<div><label class="flabel">API Key ${i}</label><input type="password" class="apiKeySlot" placeholder="Paste API Key ${i}" value="${esc(savedKeys[i-1]||'')}">
+   <div style="margin-top:6px;display:flex;gap:8px;align-items:center"><button class="light small" type="button" onclick="testKey(${i-1}, this)">🧪 Test</button>
+   <span class="muted keyTestResult"></span></div></div>`).join('');
+async function testKey(idx, btn){
+  const key = document.querySelectorAll('.apiKeySlot')[idx].value.trim();
+  const out = btn.parentElement.querySelector('.keyTestResult');
+  if(!key){ out.textContent = '✗ No key in this slot - paste a key first.'; out.style.color = '#b81f3e'; return; }
+  btn.disabled = true; out.textContent = '⏳ Testing...'; out.style.color = '';
+  try{
+    const r = await (await fetch('/api/test-key', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ key }) })).json();
+    out.textContent = (r.ok ? '✓ ' : '✗ ') + r.message;
+    out.style.color = r.ok ? '#0d7a55' : '#b81f3e';
+  }catch(e){ out.textContent = '✗ Could not test: ' + e.message; out.style.color = '#b81f3e'; }
+  btn.disabled = false;
+}
+function currentApiKeys(){ return [...document.querySelectorAll('.apiKeySlot')].map(i=>i.value.trim()); }
+function keyStatus(){
+  const n = currentApiKeys().filter(Boolean).length;
+  $('keyStatus').textContent = n ? `✅ ${n} API Key(s) saved` : 'AI: no key saved (optional — works without it)';
+}
+$('saveKeysBtn').onclick = () => {
+  localStorage.setItem('sbwr_api_keys', JSON.stringify(currentApiKeys()));
+  keyStatus(); $('saveKeysBtn').textContent = '✅ Saved';
+  setTimeout(()=>$('saveKeysBtn').textContent='💾 Save API Keys', 1800);
+};
+keyStatus();
+
+
+// Country / city / district lists
+const BD_DISTRICTS = ['Bagerhat','Bandarban','Barguna','Barishal','Bhola','Bogura','Brahmanbaria','Chandpur','Chapainawabganj','Chattogram','Chuadanga',"Cox's Bazar",'Cumilla','Dhaka','Dinajpur','Faridpur','Feni','Gaibandha','Gazipur','Gopalganj','Habiganj','Jamalpur','Jashore','Jhalokati','Jhenaidah','Joypurhat','Khagrachari','Khulna','Kishoreganj','Kurigram','Kushtia','Lakshmipur','Lalmonirhat','Madaripur','Magura','Manikganj','Meherpur','Moulvibazar','Munshiganj','Mymensingh','Naogaon','Narail','Narayanganj','Narsingdi','Natore','Netrokona','Nilphamari','Noakhali','Pabna','Panchagarh','Patuakhali','Pirojpur','Rajbari','Rajshahi','Rangamati','Rangpur','Satkhira','Shariatpur','Sherpur','Sirajganj','Sunamganj','Sylhet','Tangail','Thakurgaon'];
+const US_CITIES = ['New York, NY','Los Angeles, CA','Chicago, IL','Houston, TX','Phoenix, AZ','Philadelphia, PA','San Antonio, TX','San Diego, CA','Dallas, TX','San Jose, CA','Austin, TX','Jacksonville, FL','Fort Worth, TX','Columbus, OH','Charlotte, NC','San Francisco, CA','Indianapolis, IN','Seattle, WA','Denver, CO','Boston, MA','Portland, OR','Las Vegas, NV','Memphis, TN','Detroit, MI','Baltimore, MD','Milwaukee, WI','Albuquerque, NM','Tucson, AZ','Mesa, AZ','Sacramento, CA','Atlanta, GA','Kansas City, MO','Colorado Springs, CO','Omaha, NE','Raleigh, NC','Miami, FL','Long Beach, CA','Virginia Beach, VA','Oakland, CA','Minneapolis, MN','Tulsa, OK','Tampa, FL','Arlington, TX','New Orleans, LA','Wichita, KS','Cleveland, OH','Bakersfield, CA','Aurora, CO','Anaheim, CA','Honolulu, HI','Santa Ana, CA','Riverside, CA','Corpus Christi, TX','Lexington, KY','Stockton, CA','Saint Paul, MN','Cincinnati, OH','Pittsburgh, PA','Greensboro, NC','Plano, TX','Henderson, NV','Lincoln, NE','Orlando, FL','Irvine, CA','Newark, NJ','Toledo, OH','Durham, NC','Chula Vista, CA','Fort Wayne, IN','Jersey City, NJ','St. Petersburg, FL','Laredo, TX','Madison, WI','Chandler, AZ','Buffalo, NY','Lubbock, TX','Scottsdale, AZ','Reno, NV','Glendale, AZ','Gilbert, AZ','Winston-Salem, NC','North Las Vegas, NV','Norfolk, VA','Chesapeake, VA','Garland, TX','Irving, TX','Hialeah, FL','Fremont, CA','Boise, ID','Richmond, VA','Baton Rouge, LA','Spokane, WA','Des Moines, IA','Tacoma, WA','San Bernardino, CA','Modesto, CA','Fontana, CA','Santa Clarita, CA','Birmingham, AL','Oxnard, CA','Fayetteville, NC','Moreno Valley, CA','Rochester, NY','Glendale, CA','Huntington Beach, CA','Salt Lake City, UT','Grand Rapids, MI','Amarillo, TX','Yonkers, NY','Aurora, IL','Montgomery, AL','Akron, OH','Little Rock, AR','Huntsville, AL','Augusta, GA','Port St. Lucie, FL','Grand Prairie, TX','Columbus, GA','Tallahassee, FL','Overland Park, KS','Tempe, AZ','McKinney, TX','Mobile, AL','Cape Coral, FL','Shreveport, LA','Frisco, TX','Knoxville, TN','Worcester, MA','Brownsville, TX','Vancouver, WA','Fort Lauderdale, FL','Sioux Falls, SD','Ontario, CA','Chattanooga, TN','Providence, RI','Newport News, VA','Rancho Cucamonga, CA','Santa Rosa, CA','Elk Grove, CA','Salem, OR','Eugene, OR','Palmdale, CA','Corona, CA','Springfield, MO','Pasadena, TX','Salinas, CA','Hayward, CA','Fort Collins, CO','Macon, GA','Alexandria, VA','Lancaster, CA','Lakewood, CO','Clarksville, TN','Palmdale, CA','Hollywood, FL','Springfield, MA','Kansas City, KS','Sunnyvale, CA','Pomona, CA','Escondido, CA','Killeen, TX','Naperville, IL','Joliet, IL','Bellevue, WA','Rockford, IL','Savannah, GA','Paterson, NJ','Torrance, CA','Bridgeport, CT','McAllen, TX','Mesquite, TX','Syracuse, NY','Midland, TX','Murfreesboro, TN','Miramar, FL','Pasadena, CA','Dayton, OH','Fullerton, CA','Olathe, KS','Orange, CA','Thornton, CO','Roseville, CA','Denton, TX','Waco, TX','Surprise, AZ','Carrollton, TX','West Valley City, UT','Charleston, SC','Warren, MI','Hampton, VA','Gainesville, FL','Visalia, CA','Coral Springs, FL','Columbia, SC','Cedar Rapids, IA','Sterling Heights, MI','New Haven, CT','Stamford, CT','Concord, CA','Kent, WA','Santa Clara, CA','Elizabeth, NJ','Round Rock, TX','Thousand Oaks, CA','Lafayette, LA','Athens, GA','Topeka, KS','Simi Valley, CA','Fargo, ND','Norman, OK','Abilene, TX','Wilmington, NC','Hartford, CT','Victorville, CA','Pearland, TX','Vallejo, CA','Ann Arbor, MI','Berkeley, CA','Allentown, PA','Richardson, TX','Odessa, TX','Arvada, CO','Cambridge, MA','Sugar Land, TX','Beaumont, TX','Lansing, MI','Evansville, IN','Rochester, MN','Independence, MO','Fairfield, CA','Provo, UT','Clearwater, FL','College Station, TX','West Jordan, UT','Carlsbad, CA','Elgin, IL','Murrieta, CA','Temecula, CA','Costa Mesa, CA','Pueblo, CO','Lowell, MA','Antioch, CA','Richmond, CA','Palm Bay, FL','Centennial, CO','Billings, MT','Pompano Beach, FL','North Charleston, SC','Peoria, IL','Lakeland, FL','Everett, WA','League City, TX','Broken Arrow, OK','Allen, TX','Mesa, AZ','South Bend, IN','Sandy Springs, GA','Boulder, CO'];
+$('usCities').innerHTML = [...new Set(US_CITIES)].map(c => `<option value="${esc(c)}">`).join('');
+$('bdDistrict').innerHTML = BD_DISTRICTS.map(d => `<option>${esc(d)}</option>`).join('');
+$('bdDistrict').value = 'Dhaka';
+function currentCountry(){ return $('country').value; }
+function currentLocation(){
+  if(currentCountry() === 'Bangladesh') return $('bdCustom').value.trim() || $('bdDistrict').value;
+  return $('location').value.trim();
+}
+$('country').onchange = () => {
+  const bd = currentCountry() === 'Bangladesh';
+  $('usaLocWrap').style.display = bd ? 'none' : 'block';
+  $('bdLocWrap').style.display = bd ? 'block' : 'none';
+};
+
+// Source picker
+$('googleKey').value = localStorage.getItem('sbwr_google_key') || '';
+function setSource(src){
+  findSource = src;
+  $('srcAi').classList.toggle('sel', src === 'ai');
+  $('srcWeb').classList.toggle('sel', src === 'web');
+  $('srcFree').classList.toggle('sel', src === 'free');
+  $('srcGoogle').classList.toggle('sel', src === 'google');
+  $('googleKeyWrap').style.display = src === 'google' ? 'block' : 'none';
+}
+$('srcAi').onclick = () => setSource('ai');
+$('srcWeb').onclick = () => setSource('web');
+$('srcFree').onclick = () => setSource('free');
+$('srcGoogle').onclick = () => setSource('google');
+// If API Keys are already saved, AI Search is the natural default.
+setSource(currentApiKeys().some(Boolean) ? 'ai' : 'free');
+
+function statusOf(r){
+  if(!r.ok) return ['fail','❌ Fail','st-fail'];
+  if(r.complete || r.foundCount >= 7) return ['full',`✅ Complete ${r.foundCount}/${r.totalFields}`,'st-full'];
+  return ['part',`⚠️ Incomplete ${r.foundCount}/${r.totalFields}`,'st-part'];
+}
+function render(){
+  const q = $('search').value.toLowerCase(), sf = $('statusFilter').value;
+  const rows = allRows.filter(r => {
+    if(sf && statusOf(r)[0] !== sf) return false;
+    if(q && !JSON.stringify(r).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  $('tbody').innerHTML = rows.map(r => {
+    const i = allRows.indexOf(r);
+    const [ , label, cls] = statusOf(r);
+    const addr = [r.street, r.city, r.state, r.zip, r.country].filter(Boolean).join(', ');
+    return `<tr>
+      <td><div class="bname">${esc(r.businessName || r.url)}</div><div class="muted">${esc(r.finalUrl || r.url)}</div></td>
+      <td>${esc(r.legalName || '—')}<div class="muted">${esc(r.email || '')}${r.email && r.phone ? ' · ' : ''}${esc(r.phone || '')}</div></td>
+      <td>${esc(addr || '—')}</td>
+      <td><span class="status ${cls}">${label}</span>${r.ok ? '' : `<div class="muted">${esc(r.error||'')}</div>`}</td>
+      <td style="white-space:nowrap">
+        <button class="light small" onclick="openEdit(${i})">✏️ Edit</button>
+        <button class="light small" onclick="copyRow(${i}, this)">📋 Copy</button>
+        <button class="light small" onclick="openPdfEditor(this)">📄 Upload PDF</button>
+      </td></tr>`;
+  }).join('');
+  $('emptyNote').style.display = rows.length ? 'none' : 'block';
+  $('sideCount').textContent = allRows.length;
+  $('stTotal').textContent = allRows.length;
+  $('stPart').textContent = allRows.filter(r=>statusOf(r)[0]==='part').length;
+  $('stFull').textContent = allRows.filter(r=>statusOf(r)[0]==='full').length;
+  $('stEdited').textContent = allRows.filter(r=>r.editedAt).length;
+}
+$('search').oninput = render;
+$('statusFilter').onchange = render;
+
+function plainText(r){
+  if(!r.ok) return `${r.url} — FAIL: ${r.error}`;
+  return FIELDS.map(([k,label]) => `${label}: ${r[k]||'Not found'}`).join('\n') + `\nWebsite: ${r.finalUrl||r.url}`;
+}
+async function copyRow(i, btn){
+  await navigator.clipboard.writeText(plainText(allRows[i]));
+  btn.textContent = '✅'; setTimeout(()=>btn.textContent='📋 Copy', 1500);
+}
+
+
+async function openPdfEditor(btn){
+  const old = btn ? btn.textContent : '';
+  if (btn) btn.textContent = '⏳ Starting...';
+  try {
+    const r = await fetch('/api/pdf-editor/start', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ apiKeys: currentApiKeys() }) });
+    const d = await r.json();
+    if (!r.ok) { alert(d.error || 'PDF Editor did not start.'); return; }
+    window.open(d.url, '_blank');
+  } catch(e) { alert('PDF Editor did not start. Keep the START.bat window open and try again.'); }
+  finally { if (btn) btn.textContent = old; }
+}
+document.getElementById('uploadPdfSide').onclick = e => { e.preventDefault(); openPdfEditor(e.currentTarget); };
+document.getElementById('uploadPdfTop').onclick = e => openPdfEditor(e.currentTarget);
+
+
+document.getElementById('checkUpdateSide').onclick = async e => {
+  e.preventDefault(); const el=e.currentTarget; const old=el.textContent; el.textContent='⏳ Checking...';
+  try {
+    const r=await fetch('/api/check-update',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const d=await r.json();
+    if(!d.ok){ alert(d.message||'Could not check for updates.'); return; }
+    if(!d.updateAvailable){ alert('You are on the latest version: '+d.current); return; }
+    if(confirm('New version '+d.latest+' is available (you have '+d.current+'). Update now? Your business list and API Keys will be kept.')){
+      el.textContent='⏳ Updating...';
+      const r2=await fetch('/api/apply-update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({zipUrl:d.zipUrl})});
+      const d2=await r2.json(); alert(d2.message||d2.error||'Update finished.');
+    }
+  } catch(err){ alert('Could not check for updates. Check your internet connection.'); }
+  finally{ el.textContent=old; }
+};
+
+// Edit modal
+function openEdit(i){
+  editing = allRows[i];
+  $('editUrl').textContent = editing.finalUrl || editing.url;
+  $('editGrid').innerHTML = FIELDS.map(([k,label]) =>
+    `<div><label class="flabel">${label}</label><input data-field="${k}" value="${esc(editing[k]||'')}" placeholder="Not found — type it yourself"></div>`).join('');
+  $('overlay').classList.add('open');
+}
+$('editCloseBtn').onclick = () => $('overlay').classList.remove('open');
+$('overlay').onclick = e => { if(e.target === $('overlay')) $('overlay').classList.remove('open'); };
+$('editCopyBtn').onclick = async e => {
+  const tmp = { ...editing };
+  document.querySelectorAll('#editGrid input').forEach(inp => tmp[inp.dataset.field] = inp.value.trim());
+  await navigator.clipboard.writeText(plainText(tmp));
+  e.target.textContent = '✅ Copied'; setTimeout(()=>e.target.textContent='📋 Copy', 1600);
+};
+$('editSaveBtn').onclick = async () => {
+  const fields = {};
+  document.querySelectorAll('#editGrid input').forEach(inp => fields[inp.dataset.field] = inp.value.trim());
+  Object.assign(editing, fields);
+  editing.ok = true;
+  editing.foundCount = FIELDS.filter(([k])=>fields[k]).length;
+  editing.totalFields = FIELDS.length;
+  editing.missing = FIELDS.filter(([k])=>!fields[k]).map(([k])=>k);
+  editing.editedAt = new Date().toISOString();
+  try{
+    await fetch('/api/update', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ at: editing.at, url: editing.url, fields }) });
+  }catch{}
+  $('overlay').classList.remove('open');
+  render();
+};
+
+// Find Businesses
+$('findBtn').onclick = async () => {
+  const niche = $('niche').value;
+  const customNiche = $('customNiche').value.trim();
+  const country = currentCountry();
+  const location = currentLocation();
+  if(!location){ alert(country === 'Bangladesh' ? 'Select a district first' : 'Type or select a city first, for example Los Angeles, CA'); return; }
+  const googleKey = $('googleKey').value.trim();
+  if(findSource === 'google' && !googleKey){
+    alert('Google Places API Key is empty. Paste your Google Places API Key, or choose another source.');
+    return;
+  }
+  if(findSource === 'ai' && !currentApiKeys().some(Boolean)){
+    alert('AI Search needs an API Key. Paste at least one key in AI Settings below (5 slots), or choose Web Search (Free) / Free Source.');
+    return;
+  }
+  localStorage.setItem('sbwr_google_key', googleKey);
+  localStorage.setItem('sbwr_api_keys', JSON.stringify(currentApiKeys()));
+  $('findBtn').disabled = true;
+  $('findProgressWrap').style.display = 'block';
+  $('skipBox').style.display = 'none';
+  $('findSummary').style.display = 'none';
+  $('findBar').style.width = '0%';
+  $('findProgressText').textContent = '⏳ Starting...';
+  try{
+    const res = await fetch('/api/find', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ niche, customNiche, location, country, source: findSource,
+        limit: Number($('findLimit').value), googleKey, concurrency: Number($('scanSpeed').value), apiKeys: currentApiKeys() }) });
+    const started = await res.json();
+    if(started.error) throw new Error(started.error);
+    while(true){
+      const job = await (await fetch('/api/job?id=' + started.jobId)).json();
+      $('findBar').style.width = (job.total ? job.done / job.total * 100 : 5) + '%';
+      $('findProgressText').textContent = job.found
+        ? `⏳ Found ${job.found} websites → Researching ${job.done}/${job.found} → Saved ${job.kept}, Skipped ${job.skipped} · ${job.elapsedSec || 0}s — please wait, everything is automatic`
+        : `⏳ ${job.stage || 'Searching...'} · ${job.elapsedSec || 0}s — please wait, everything is automatic`;
+      if(job.finished){
+        if(job.error){
+          $('findProgressText').textContent = '❌ ' + job.error;
+        } else {
+          $('findProgressText').textContent = `✅ Finished in ${job.elapsedSec}s — nothing else to press.`;
+          $('findSummary').style.display = 'block';
+          $('findSummary').innerHTML =
+            `<b style="font-size:17px">✅ Done! Found ${job.found} websites → Researched ${job.researched} → Saved ${job.kept} to your Business List, Skipped ${job.skipped}.</b><br>` +
+            `Saved businesses are already in the Business List below — you can Edit them, then press Excel Download at the top. Skipped websites and their reasons are listed under this box.<br>` +
+            `<button class="green small" style="margin-top:10px" onclick="document.getElementById('queueCard').scrollIntoView({behavior:'smooth'})">📋 Go to Business List</button>`;
+          if(job.skipReasons && job.skipReasons.length){
+            $('skipBox').style.display = 'block';
+            $('skipBox').innerHTML = '<b>These websites were checked automatically and skipped (incomplete details or could not be read). You do not need to do anything with this list:</b><br>' + job.skipReasons.map(s =>
+              `• ${esc(s.website)} — ${esc(s.reason)}`).join('<br>');
+          }
+          await loadHistory();
+        }
+        break;
+      }
+      await new Promise(r=>setTimeout(r, 900));
+    }
+  }catch(e){ $('findProgressText').textContent = '❌ Error: ' + e.message; }
+  $('findBtn').disabled = false;
+};
+
+// Batch Research
+$('startBtn').onclick = async () => {
+  const urls = $('urls').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  if(!urls.length){ alert('Paste a website list first'); return; }
+  localStorage.setItem('sbwr_api_keys', JSON.stringify(currentApiKeys()));
+  $('startBtn').disabled = true;
+  $('progressWrap').style.display = 'block';
+  try{
+    const res = await fetch('/api/research', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ urls, concurrency: Number($('scanSpeed').value), apiKeys: currentApiKeys() }) });
+    const { jobId, total, error } = await res.json();
+    if(error) throw new Error(error);
+    while(true){
+      const job = await (await fetch('/api/job?id='+jobId)).json();
+      $('bar').style.width = (job.total ? job.done/job.total*100 : 0) + '%';
+      $('progressText').textContent = `⏳ ${job.done} / ${job.total} websites done · Time: ${job.elapsedSec || 0}s`;
+      if(job.finished){
+        const fresh = job.results.filter(Boolean);
+        allRows = [...fresh, ...allRows.filter(r => !fresh.some(f => f.at === r.at && f.url === r.url))];
+        $('progressText').textContent = `✅ Done in ${job.elapsedSec}s! ${fresh.filter(r=>r.ok).length} of ${total} succeeded, ${fresh.filter(r=>!r.ok).length} failed — see the list below`;
+        render();
+        break;
+      }
+      await new Promise(r=>setTimeout(r, 900));
+    }
+  }catch(e){ $('progressText').textContent = '❌ Error: ' + e.message; }
+  $('startBtn').disabled = false;
+};
+
+// Export
+function download(name, content, type){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], {type}));
+  a.download = name; a.click(); URL.revokeObjectURL(a.href);
+}
+$('csvBtn').onclick = () => {
+  const head = ['Website', ...FIELDS.map(f=>f[1]), 'Found', 'Missing'];
+  const rows = allRows.map(r => [r.finalUrl||r.url, ...FIELDS.map(([k])=>r[k]||''), `${r.foundCount}/${r.totalFields}`, (r.missing||[]).join(' ')]
+    .map(v=>`"${String(v).replace(/"/g,'""')}"`).join(','));
+  download('website-research.csv', '\ufeff' + [head.join(','), ...rows].join('\n'), 'text/csv;charset=utf-8');
+};
+$('jsonBtn').onclick = () => download('website-research.json', JSON.stringify(allRows, null, 2), 'application/json');
+$('xlsxBtn').onclick = async () => {
+  const res = await fetch('/api/export-xlsx', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ rows: allRows }) });
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'website-research.xlsx'; a.click();
+  URL.revokeObjectURL(a.href);
+};
+$('copyAllBtn').onclick = async e => {
+  await navigator.clipboard.writeText(allRows.map(plainText).join('\n\n---\n\n'));
+  e.target.textContent = '✅ Copied'; setTimeout(()=>e.target.textContent='📋 Copy All', 1600);
+};
+$('clearBtn').onclick = async () => {
+  if(!confirm('Clear the whole list?')) return;
+  await fetch('/api/history/clear', { method:'POST' });
+  allRows = []; render();
+};
+
+async function loadHistory(){
+  const data = await (await fetch('/api/history')).json();
+  allRows = data.history || [];
+  render();
+}
+loadHistory();
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+data.json
+.shared-api-keys.json
+pdf-editor/.shared-api-keys.json
+pdf-editor/.env
+pdf-editor/.gemini-keys.json
+pdf-editor/.gemini-status.json
+pdf-editor/.license-sessions.json
+pdf-editor/venv/
+pdf-editor/projects/
+pdf-editor/__pycache__/
+backup-*/
+*.zip
