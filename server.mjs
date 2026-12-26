@@ -1350,7 +1350,7 @@ const server = http.createServer(async (req, res) => {
       const zipUrl = String(body.zipUrl || '');
       if (!/^https:\/\//.test(zipUrl)) return sendJson(res, 400, { error: 'No update download link.' });
       try {
-        const r = await fetch(zipUrl, { signal: AbortSignal.timeout(120000) });
+        const r = await fetch(zipUrl + (zipUrl.includes('?') ? '&' : '?') + 't=' + Date.now(), { signal: AbortSignal.timeout(120000) }); // cache-buster, same stale-CDN reason as check
         if (!r.ok) throw new Error('Download failed HTTP ' + r.status);
         const buf = Buffer.from(await r.arrayBuffer());
         const stamp = new Date().toISOString().replace(/[:.]/g,'-');
