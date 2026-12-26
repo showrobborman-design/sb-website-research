@@ -10,3 +10,12 @@ pdf-editor/projects/
 pdf-editor/__pycache__/
 backup-*/
 *.zip
+.update-tmp/
+.update.zip
+tmp/
+temp/
+.cache/
+*.log
+model-pref.json
+pdf-editor/.appwindow/
+pdf-editor/.github-token

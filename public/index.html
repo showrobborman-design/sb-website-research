@@ -91,7 +91,7 @@
 <aside>
   <div class="brand">
     <div class="logoMark">SB</div>
-    <div><b>SB Website<br>Research</b><span>PC App · v1.5</span></div>
+    <div><b>SB Website<br>Research</b><span>PC App · v1.6</span></div>
   </div>
   <nav>
     <a href="#" class="active">🏠 Dashboard</a>
@@ -102,7 +102,10 @@
     <a href="#" id="uploadPdfSide">📄 Upload PDF</a>
     <a href="#" id="checkUpdateSide">⬆️ Check for Update</a>
   </nav>
-  <div class="vault"><b>🔒 Local data vault</b>All business data stays on this PC. Nothing is uploaded anywhere.</div>
+  <div class="vault"><b>🔒 Local data vault</b>All business data stays on this PC. Nothing is uploaded anywhere.
+    <div id="tempInfo" style="margin-top:8px">🧹 Temp files: checking...</div>
+    <button id="cleanNowBtn" style="margin-top:7px;width:100%;padding:8px;border:0;border-radius:9px;background:linear-gradient(92deg,#14b8a6,#0ea5e9);color:#fff;font-weight:800;cursor:pointer">🧹 Clean Now</button>
+    <div style="margin-top:6px;font-size:11px;opacity:.85">Temp files delete automatically. Your business list, API Keys and saved files are never deleted.</div></div>
   <div class="sideFoot">SB Website Research<br>For collecting business details only</div>
 </aside>
 
@@ -453,6 +456,24 @@ document.getElementById('checkUpdateSide').onclick = async e => {
   } catch(err){ alert('Could not check for updates. Check your internet connection.'); }
   finally{ el.textContent=old; }
 };
+
+// Temp auto-clean (v1.6)
+function fmtBytes(b){ if(b<1024) return b+' B'; if(b<1048576) return (b/1024).toFixed(1)+' KB';
+  if(b<1073741824) return (b/1048576).toFixed(1)+' MB'; return (b/1073741824).toFixed(2)+' GB'; }
+async function loadTempInfo(){
+  try{ const d=await (await fetch('/api/temp-info')).json();
+    document.getElementById('tempInfo').textContent='🧹 Temp files: '+fmtBytes(d.tempBytes||0);
+  }catch(e){ document.getElementById('tempInfo').textContent='🧹 Temp files: -'; }
+}
+document.getElementById('cleanNowBtn').onclick = async e => {
+  const btn=e.currentTarget; btn.disabled=true; btn.textContent='⏳ Cleaning...';
+  try{
+    const d=await (await fetch('/api/clean-temp',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
+    alert('Clean done. Freed '+fmtBytes(d.freedBytes||0)+' of temp files. Your business list, API Keys and saved files were not touched.');
+  }catch(err){ alert('Clean failed. Keep the START.bat window open and try again.'); }
+  finally{ btn.disabled=false; btn.textContent='🧹 Clean Now'; loadTempInfo(); }
+};
+loadTempInfo();
 
 // Edit modal
 function openEdit(i){

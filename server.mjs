@@ -1,4 +1,4 @@
-// SB Website Research v1.5 - local PC app (original code)
+// SB Website Research v1.6 - local PC app (original code)
 // Collects public business details from websites the user provides or finds
 // by niche + location. It does not create accounts or Pages and does not
 // auto-fill any external form.
@@ -12,7 +12,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const DATA_FILE = path.join(HERE, 'data.json');
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
-const APP_UA = 'SB-Website-Research/1.5 (local business research tool)';
+const APP_UA = 'SB-Website-Research/1.6 (local business research tool)';
 
 const FIELDS = ['businessName','legalName','email','phone','street','city','state','zip','country'];
 const GATE_FIELDS = ['businessName','legalName','email','phone','street','city','state','zip'];
@@ -30,6 +30,94 @@ function loadData() {
 }
 function saveData(d) { fs.writeFileSync(DATA_FILE, JSON.stringify(d, null, 2)); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------------- Temp / cache auto-clean (v1.6) ----------------
+// Search/research and PDF editing leave temp files behind. They are deleted
+// automatically so the software folder never grows heavy on this PC:
+//  - on every start: leftover update files, tmp folders, PDF project files
+//    older than 24 hours, old update backups (newest 2 kept), oversized logs
+//  - "Clean Now" in the sidebar: same, plus ALL PDF project temp files
+// NEVER touched: data.json, API Keys, the business list, saved Excel/PDF
+// files in Downloads, or anything outside the explicit temp targets below.
+const TEMP_DIRS = ['.update-tmp', 'tmp', 'temp', '.cache'].map(d => path.join(HERE, d));
+const PROJECTS_DIR = path.join(HERE, 'pdf-editor', 'projects');
+const MAX_LOG_BYTES = 1024 * 1024;        // logs are trimmed above 1 MB
+const KEEP_LOG_BYTES = 256 * 1024;        // ...keeping the last 256 KB
+const KEEP_BACKUPS = 2;                   // update backups kept
+const PROJECT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function pathSize(p) {
+  try {
+    const st = fs.statSync(p);
+    if (!st.isDirectory()) return st.size;
+    let total = 0;
+    for (const e of fs.readdirSync(p)) total += pathSize(path.join(p, e));
+    return total;
+  } catch { return 0; }
+}
+function oldBackups() {
+  try {
+    return fs.readdirSync(HERE)
+      .filter(n => n.startsWith('backup-'))
+      .map(n => ({ n, p: path.join(HERE, n), t: fs.statSync(path.join(HERE, n)).mtimeMs }))
+      .sort((a, b) => b.t - a.t)
+      .slice(KEEP_BACKUPS);
+  } catch { return []; }
+}
+function projectTempFiles(all) {
+  try {
+    return fs.readdirSync(PROJECTS_DIR)
+      .filter(n => n !== '.gitkeep')
+      .map(n => path.join(PROJECTS_DIR, n))
+      .filter(p => all || (Date.now() - fs.statSync(p).mtimeMs > PROJECT_MAX_AGE_MS));
+  } catch { return []; }
+}
+function logFiles() {
+  const out = [];
+  for (const dir of [HERE, path.join(HERE, 'pdf-editor')]) {
+    try {
+      for (const n of fs.readdirSync(dir))
+        if (/\.log(\..+)?$/.test(n)) out.push(path.join(dir, n));
+    } catch {}
+  }
+  return out;
+}
+function tempInfo() {
+  let bytes = 0;
+  for (const p of [...TEMP_DIRS, path.join(HERE, '.update.zip'),
+                   path.join(HERE, 'pdf-editor', '__pycache__')]) bytes += pathSize(p);
+  for (const p of projectTempFiles(true)) bytes += pathSize(p);
+  for (const b of oldBackups()) bytes += pathSize(b.p);
+  for (const p of logFiles()) bytes += Math.max(0, pathSize(p) - KEEP_LOG_BYTES);
+  return { tempBytes: bytes };
+}
+function cleanTemp(allProjects) {
+  let freed = 0, removed = 0;
+  const del = p => {
+    const size = pathSize(p);
+    try { fs.rmSync(p, { recursive: true, force: true }); freed += size; removed++; } catch {}
+  };
+  for (const p of TEMP_DIRS) if (fs.existsSync(p)) del(p);
+  const zip = path.join(HERE, '.update.zip');
+  if (fs.existsSync(zip)) del(zip);
+  const pyc = path.join(HERE, 'pdf-editor', '__pycache__');
+  if (fs.existsSync(pyc)) del(pyc);
+  for (const p of projectTempFiles(allProjects)) del(p);
+  for (const b of oldBackups()) del(b.p);
+  for (const p of logFiles()) {
+    try {
+      const size = fs.statSync(p).size;
+      if (/\.log\..+$/.test(p)) { del(p); continue; }
+      if (size > MAX_LOG_BYTES) {
+        const buf = fs.readFileSync(p);
+        fs.writeFileSync(p, buf.subarray(buf.length - KEEP_LOG_BYTES));
+        freed += size - KEEP_LOG_BYTES; removed++;
+      }
+    } catch {}
+  }
+  return { freedBytes: freed, removed, tempBytes: tempInfo().tempBytes };
+}
+
 
 // ---------------- HTML / text helpers ----------------
 function decodeEntities(s) {
@@ -1038,7 +1126,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (u.pathname === '/api/check-update' && req.method === 'POST') {
-      let local = { version: '1.5.0' };
+      let local = { version: '1.6.0' };
       try { local = JSON.parse(fs.readFileSync(path.join(HERE,'version.json'),'utf8')); } catch {}
       try {
         const r = await fetch(local.update_url, { signal: AbortSignal.timeout(10000) });
@@ -1101,6 +1189,11 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok:true, message:'Update installed. Close this software window and run START.bat again. Your business list and API Keys were kept. Backup saved in ' + path.basename(backupDir) });
       } catch(e) { return sendJson(res, 500, { error: 'Update failed: ' + String(e.message||e) + '. Your current version was not changed (backup kept if created).' }); }
     }
+    if (u.pathname === '/api/temp-info') return sendJson(res, 200, tempInfo());
+    if (u.pathname === '/api/clean-temp' && req.method === 'POST') {
+      await readBody(req);
+      return sendJson(res, 200, { ok: true, ...cleanTemp(true) });
+    }
     if (u.pathname === '/api/history') return sendJson(res, 200, loadData());
     if (u.pathname === '/api/update' && req.method === 'POST') {
       const body = await readBody(req);
@@ -1122,6 +1215,9 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { sendJson(res, 500, { error: String(e.message || e) }); }
 });
 
+const startupClean = cleanTemp(false);
+if (startupClean.freedBytes > 0)
+  console.log(`Temp auto-clean: freed ${(startupClean.freedBytes / 1048576).toFixed(1)} MB of old temp files.`);
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`SB Website Research v1.5 is running: http://127.0.0.1:${PORT}`);
+  console.log(`SB Website Research v1.6 is running: http://127.0.0.1:${PORT}`);
 });

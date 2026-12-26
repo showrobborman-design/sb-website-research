@@ -8,6 +8,26 @@ from urllib.parse import quote, unquote
 
 ROOT = Path(__file__).resolve().parent
 PROJECTS = ROOT / "projects"; PROJECTS.mkdir(exist_ok=True)
+
+def cleanup_projects(max_age_sec=24*3600, keep_job=""):
+    """Temp auto-clean (v1.6): uploaded/processed PDF temp files are deleted
+    so the folder never grows heavy. The saved PDF in Downloads is never
+    touched. keep_job protects the job currently being edited."""
+    now = time.time()
+    try:
+        for p in PROJECTS.iterdir():
+            if p.name == ".gitkeep" or (keep_job and p.name.startswith(keep_job)):
+                continue
+            try:
+                if now - p.stat().st_mtime > max_age_sec:
+                    if p.is_dir():
+                        import shutil; shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        p.unlink()
+            except Exception:
+                pass
+    except Exception:
+        pass
 ENV_FILE = ROOT / ".env"
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
 GEMINI_MODELS = [GEMINI_MODEL, "gemini-flash-latest", "gemini-3.5-flash",
@@ -3206,6 +3226,12 @@ class H(BaseHTTPRequestHandler):
                     f"attachment; filename=\"{ascii_name}\"; "
                     f"filename*=UTF-8''{quote(name)}")
                 self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+                # Temp auto-clean: processed output temp deleted after
+                # download (saved copy in Downloads stays; Save again
+                # regenerates it). Input stays for further edits.
+                if p.name.endswith("-output.pdf"):
+                    try: p.unlink()
+                    except Exception: pass
             else:
                 self.send_json({"error": "File not found. Click Save again, or upload the PDF again."}, 404)
         else: self.send_json({"error": "not found"}, 404)
@@ -3365,6 +3391,7 @@ class H(BaseHTTPRequestHandler):
                                 "gemini_status": gemini_status(self.lic_id(), merged)})
             elif self.path == "/api/upload":
                 if self.need_license(): return
+                cleanup_projects(max_age_sec=1800)
                 job = uuid.uuid4().hex[:16]
                 name = display_name(data.get("name", "input.pdf"))
                 # Disk-e sudhu nirapod job-id nam; user-er nam alada kore rakha hoy.
@@ -3445,6 +3472,7 @@ class H(BaseHTTPRequestHandler):
             self.send_json({"error": str(e)[:300]}, 500)
 
 def serve(port=8766):
+    cleanup_projects()  # temp auto-clean on start (24h+)
     print(f"SB PDF Text Editor chalu: http://127.0.0.1:{port}")
     print("Bondho korte ei window bondho korun.")
     ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()

@@ -1,4 +1,4 @@
-SB Website Research v1.5 - How to use
+SB Website Research v1.6 - How to use
 ======================================
 
 HOW IT WORKS / WHAT YOU NEED
@@ -209,3 +209,20 @@ CHECK FOR UPDATE
   A backup of the old version is saved in a backup-... folder
   first, so you can go back if anything breaks.
 - After updating, close the software window and run START.bat again.
+
+TEMP AUTO-CLEAN (new in v1.6)
+-----------------------------
+- Searching/researching and PDF editing create temp files. They are
+  now deleted automatically so the software folder never grows heavy
+  on your PC:
+  * Every start: leftover update files, tmp folders, PDF project
+    temp files older than 24 hours, old update backups (the newest
+    2 are kept) and oversized log files are cleaned.
+  * PDF Editor: after you download a saved PDF, its processed temp
+    copy is deleted (your saved PDF in Downloads stays). Uploaded
+    temp copies older than 24 hours are deleted on the next start.
+  * Log files are trimmed automatically above 1 MB.
+- The left sidebar shows the current temp size and a "Clean Now"
+  button if you want to clean immediately.
+- NEVER deleted: your business list (data.json), your API Keys,
+  and your saved Excel/PDF files.
