@@ -39,7 +39,7 @@ FIND BUSINESSES - STEP BY STEP (one click does everything)
 4. Choose the source. Each source card says what it needs:
    AI Search needs an API Key; Web Search (Free) and Free Source
    need nothing; Google Places needs a Google API Key + billing.
-   a) AI Search (API Keys): uses your 5 API Keys from AI Settings
+   a) AI Search (API Keys): uses your 10 API Keys from AI Settings
       below, rotating automatically when one hits its limit. The AI
       searches Google (official search grounding) and lists official
       business websites. Every website it returns is opened and
@@ -143,9 +143,9 @@ EDIT AND DOWNLOAD
 - Download CSV, Excel (.xlsx) or JSON - edited data is included.
 - Search and status filter work on the whole list.
 
-AI API KEYS (5 slots, in AI Settings)
+AI API KEYS (10 slots, in AI Settings)
 -------------------------------------
-- The same 5 slots power AI Search and AI gap-filling.
+- The same 10 slots power AI Search and AI gap-filling.
 - When one key hits its limit, the next slot is used automatically,
   with a 10-minute cooldown for the limited key.
 - Keys stay in this PC's browser only.
@@ -251,6 +251,9 @@ WHAT IS NEW IN v1.9
   result is fully checked the search expands to the next area
   instead of repeating the same call. One AI Search call brings
   as many websites as possible.
+- API Key slots increased from 5 to 10: your existing keys, status
+  and bars stay as they are, 5 new empty slots are added, and
+  rotation/cooldown/bars work on all 10.
 - Edit Details has a new "State Full Name" row: OR becomes Oregon,
   CA becomes California, NY becomes New York - every US state is
   filled automatically, stays editable, and is included in the

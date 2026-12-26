@@ -307,7 +307,7 @@ function extractDetails(text, html) {
 }
 function mergeMissing(target, src) { for (const f of FIELDS) if (!target[f] && src[f]) target[f] = src[f]; }
 
-// ---------------- Optional AI fill, 5 slots with rotation ----------------
+// ---------------- Optional AI fill, 10 slots with rotation ----------------
 let aiInFlight = 0;
 const aiWaiters = [];
 async function aiSlot() {
@@ -331,7 +331,7 @@ function aiRelease() {
 const KEY_USAGE_FILE = path.join(HERE, 'key-usage.json');
 function normalizeKeys(apiKeys) {
   const arr = Array.isArray(apiKeys) ? apiKeys : [apiKeys];
-  return [0,1,2,3,4].map(i => String(arr[i] || '').trim());
+  return [0,1,2,3,4,5,6,7,8,9].map(i => String(arr[i] || '').trim());
 }
 function keyFingerprint(key) {
   return crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 16);
@@ -1087,8 +1087,8 @@ async function findWebSearch(niche, location, limit, onStage, country = 'USA', r
   return found;
 }
 
-// ---------------- Find Businesses: AI Search (the 5 API Key slots) ----------------
-// Uses the same 5 API Key slots as AI Settings, with rotation/cooldown, and
+// ---------------- Find Businesses: AI Search (the 10 API Key slots) ----------------
+// Uses the same 10 API Key slots as AI Settings, with rotation/cooldown, and
 // the model's Google Search grounding tool. Every website the AI returns is
 // fetched and verified before it is accepted - invented or wrong URLs and
 // directory/social sites are dropped. The same research + quality gate then
@@ -1110,7 +1110,7 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
   }
   const keys = normalizeKeys(apiKeys);
   if (!keys.some(Boolean)) {
-    throw new Error('AI Search needs an API Key. Paste at least one key in AI Settings (5 slots), or choose Web Search (Free) / Free Source.');
+    throw new Error('AI Search needs an API Key. Paste at least one key in AI Settings (10 slots), or choose Web Search (Free) / Free Source.');
   }
   const prompt = `Find businesses: list up to ${limit} real ${niche} businesses located in ${location}, ${country} that have their own official website. ` +
     `Use Google Search to verify each one. Return as many as you can, up to ${limit}, in this one reply. Return ONLY a JSON array, no other text, in this shape: ` +
@@ -1320,26 +1320,50 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
       job.currentArea = area.label;
       onStage(`Round ${round + 1}: searching ${sourceNames[source]} in ${area.label} - saved ${job.kept}/${limit} so far` +
         (deadline ? ` - run time left ${fmtWait(timeLeft())}` : '') + '...');
+      // No source auto-switch (owner's order 2026-12-26): only the
+      // source he chose runs. If it cannot continue, the run reports
+      // that honestly instead of switching to another source.
       let candidates = null; const sourceErrors = [];
-      const order = source === 'free' ? ['free','web'] : source === 'web' ? ['web','free']
-        : source === 'ai' ? ['ai','web','free'] : ['google','web'];
-      for (const src of order) {
+      const order = [source];
+      let fresh = [], roundSource = source;
+      for (let si = 0; si < order.length; si++) {
+        const src = order[si];
         if (job.stopRequested) break;
+        let reason = '';
         try {
           candidates = src === 'google' ? await findGoogle(niche, area.query, batchSize, googleKey, onStage, country)
             : src === 'web' ? await findWebSearch(niche, area.query, batchSize, onStage, country, round)
             : src === 'ai' ? await findAiSearch(niche, area.query, batchSize, apiKeys, onStage, onSkip, country, seenThisRun)
             : await findFree(niche, area.query, batchSize, onStage, country, round);
-          if (src !== source) onStage(`${sourceNames[source]} could not continue (${sourceErrors.join('; ')}) - switched to ${sourceNames[src]} automatically.`);
-          break;
-        } catch (e) { sourceErrors.push(sourceNames[src] + ': ' + String(e.message || e)); candidates = null; }
+          fresh = [];
+          for (const c of candidates || []) {
+            const key = domainKey(c.website);
+            if (seen.has(key)) continue;
+            fresh.push(c);
+          }
+          if (fresh.length) {
+            for (const c of fresh) { seen.add(domainKey(c.website)); seenThisRun.push(domainKey(c.website)); }
+            roundSource = src;
+            if (src !== source) jobLog(job, 'fallback',
+              `Source switch: now searching with ${sourceNames[src]} in ${area.label} (saved ${job.kept}/${limit}, target not full yet - search continues).`);
+            break;
+          }
+          reason = 'no new websites from this source in this area';
+          candidates = [];
+        } catch (e) {
+          reason = String(e.message || e);
+          sourceErrors.push(sourceNames[src] + ': ' + reason);
+          candidates = null; fresh = [];
+        }
+        const next = order[si + 1];
+        if (next && !job.stopRequested) {
+          jobLog(job, 'fallback',
+            `Source switch: ${sourceNames[src]} could not continue (${reason.slice(0, 180)}) - switched to ${sourceNames[next]} automatically. Saved ${job.kept}/${limit}, target not full yet.`);
+          onStage(`Switched source: ${sourceNames[src]} -> ${sourceNames[next]} (saved ${job.kept}/${limit})...`);
+        }
       }
-      if (!candidates) { job.stopReason = 'all sources failed: ' + sourceErrors.join(' | '); break; }
-      const fresh = [];
-      for (const c of candidates) {
-        const key = domainKey(c.website);
-        if (seen.has(key)) continue;
-        seen.add(key); seenThisRun.push(key); fresh.push(c);
+      if (!candidates && !fresh.length && sourceErrors.length === order.length) {
+        job.stopReason = 'all sources failed: ' + sourceErrors.join(' | '); break;
       }
       job.found += fresh.length;
       if (fresh.length) jobLog(job, 'stage', `Found ${fresh.length} new websites in ${area.label} - checking them now (saved ${job.kept}/${limit}, skipped ${job.skipped}).`);
@@ -1369,11 +1393,11 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
       async function worker() {
         while (idx < fresh.length && job.kept < limit && !job.stopRequested && timeLeft() > 0) {
           const c = fresh[idx++];
-          jobLog(job, 'checking', `Checking ${domainKey(c.website)} (from ${sourceNames[source]}, area: ${area.label})...`);
+          jobLog(job, 'checking', `Checking ${domainKey(c.website)} (from ${sourceNames[roundSource]}, area: ${area.label})...`);
           try {
             const row = await researchSite(c.website, apiKeys,
               { ...c.seed, aiFillMaxMissing: 3, city: c.seed?.city || (country === 'Bangladesh' ? location : ''),
-                source: sourceNames[source] || source, niche, searchLocation: area.query, country });
+                source: sourceNames[roundSource] || roundSource, niche, searchLocation: area.query, country });
             job.researched++;
             const missingGate = gateFieldsFor(country).filter(f => !row[f]);
             if (missingGate.length) {
@@ -1500,7 +1524,7 @@ const server = http.createServer(async (req, res) => {
       const uniqueUrls = urls.filter(u => { const d = domainKey(u); if (seenD.has(d)) return false; seenD.add(d); return true; });
       const job = newJob('batch', uniqueUrls.length);
       const conc = [8, 12, 20].includes(Number(body.concurrency)) ? Number(body.concurrency) : 12;
-      runBatchJob(job, uniqueUrls, Array.isArray(body.apiKeys) ? body.apiKeys.slice(0, 5) : [body.apiKey], conc);
+      runBatchJob(job, uniqueUrls, Array.isArray(body.apiKeys) ? body.apiKeys.slice(0, 10) : [body.apiKey], conc);
       return sendJson(res, 200, { jobId: job.id, total: job.total });
     }
     if (u.pathname === '/api/find' && req.method === 'POST') {
@@ -1516,14 +1540,14 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Google Places API Key is empty. Paste your Google Places API Key, or choose Free Source.' });
       }
       if (source === 'ai' && !(Array.isArray(body.apiKeys) && body.apiKeys.some(k => String(k || '').trim()))) {
-        return sendJson(res, 400, { error: 'AI Search needs an API Key. Paste at least one key in AI Settings (5 slots), or choose Web Search (Free) / Free Source.' });
+        return sendJson(res, 400, { error: 'AI Search needs an API Key. Paste at least one key in AI Settings (10 slots), or choose Web Search (Free) / Free Source.' });
       }
       const job = newJob('find', 0);
       runFindJob(job, { niche, location, country, limit, source,
         durationMinutes: Math.max(0, Math.min(1440, Number(body.durationMinutes) || 0)),
         googleKey: String(body.googleKey || '').trim(),
         concurrency: [8, 12, 20].includes(Number(body.concurrency)) ? Number(body.concurrency) : 12,
-        apiKeys: Array.isArray(body.apiKeys) ? body.apiKeys.slice(0, 5) : [] });
+        apiKeys: Array.isArray(body.apiKeys) ? body.apiKeys.slice(0, 10) : [] });
       return sendJson(res, 200, { jobId: job.id });
     }
     if (u.pathname === '/api/version') return sendJson(res, 200, { version: APP_VERSION });

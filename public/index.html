@@ -240,7 +240,7 @@
     <div class="sourceRow">
       <div class="sourceOpt" id="srcAi">
         <b>🤖 AI Search (API Keys)</b><span style="font-weight:800;color:#7a3df0">Needs: an API Key in AI Settings below</span>
-        <span>Uses your 5 API Keys from AI Settings below (auto-rotate when one hits its limit). AI searches Google and lists official websites; every website is opened and verified before research. Uses your API quota.</span>
+        <span>Uses your 10 API Keys from AI Settings below (auto-rotate when one hits its limit). AI searches Google and lists official websites; every website is opened and verified before research. Uses your API quota.</span>
       </div>
       <div class="sourceOpt" id="srcWeb">
         <b>🌐 Web Search (Free)</b><span style="font-weight:800;color:#0d7a55">Needs: nothing - no key, no cost</span>
@@ -324,7 +324,7 @@
 
   <div class="card" id="aiCard">
     <h3>AI Settings</h3>
-    <p>Optional. If a website has incomplete details, AI reads the page text and fills in only real details — never made up. There are <b>5 API Key slots</b>: when one hits its limit, the next one is used automatically. Keys stay on this PC only.</p>
+    <p>Optional. If a website has incomplete details, AI reads the page text and fills in only real details — never made up. There are <b>10 API Key slots</b>: when one hits its limit, the next one is used automatically. Keys stay on this PC only.</p>
     <div class="slots" id="slots"></div>
     <p class="muted" style="margin-bottom:12px">The bar under each key is a live meter: green = plenty left, yellow = getting used, red 100% = limit finished. It counts this software's own calls today against a 100-call daily reference - Google does not report the real remaining quota, so this meter is the software's count, not Google's number. Status colours: <b style="color:#0d7a55">green = Working</b>, <b style="color:#9a6b00">yellow = Cooldown</b>, <b style="color:#b81f3e">red = Limit finished / Error</b>, grey = Empty or Not tested. Counts are this software's own AI requests today (AI Search, AI fill, Test) and stay after restart. Honest limit: Google does not tell how much quota is left for an API Key, so no remaining-quota number can be shown - the red/green status is Google's last answer to this software.</p>
     <button class="light" id="saveKeysBtn">💾 Save API Keys</button>
@@ -383,9 +383,9 @@ let findSource = 'free';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-// 5 API Key slots (AI fill)
+// 10 API Key slots (AI fill)
 const savedKeys = JSON.parse(localStorage.getItem('sbwr_api_keys') || '[]');
-$('slots').innerHTML = [1,2,3,4,5].map(i =>
+$('slots').innerHTML = [1,2,3,4,5,6,7,8,9,10].map(i =>
   `<div class="slotCard" id="slotCard${i}"><label class="flabel">API Key ${i}</label><input type="password" class="apiKeySlot" placeholder="Paste API Key ${i}" value="${esc(savedKeys[i-1]||'')}">
    <div style="margin-top:6px;display:flex;gap:8px;align-items:center"><button class="light small" type="button" onclick="testKey(${i-1}, this)">🧪 Test</button>
    <span class="muted keyTestResult"></span></div>
@@ -733,7 +733,7 @@ $('findBtn').onclick = async () => {
     return;
   }
   if(findSource === 'ai' && !currentApiKeys().some(Boolean)){
-    alert('AI Search needs an API Key. Paste at least one key in AI Settings below (5 slots), or choose Web Search (Free) / Free Source.');
+    alert('AI Search needs an API Key. Paste at least one key in AI Settings below (10 slots), or choose Web Search (Free) / Free Source.');
     return;
   }
   localStorage.setItem('sbwr_google_key', googleKey);
