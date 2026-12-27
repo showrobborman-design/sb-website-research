@@ -1,4 +1,4 @@
-SB Website Research v1.9 - How to use
+SB Website Research v1.9.1 - How to use
 ======================================
 
 HOW IT WORKS / WHAT YOU NEED
@@ -265,3 +265,17 @@ WHAT IS NEW IN v1.9
   order, so the software is lighter and Python is no longer
   needed - only Node.js. Updating to v1.9 deletes the old
   editor folder from this software folder automatically.
+
+
+WHAT IS NEW IN v1.9.1
+--------------------
+- AI Search now works in small batches of 20 websites. A big target
+  (for example 1000) is split into many small batches - if one batch
+  fails, the next batch continues, the run does not stop.
+- If the big search model is overloaded (HTTP 503), the same API Key
+  automatically retries on the lite model. The key is not shown as
+  Error when the lite model works.
+- An overloaded model is remembered for 10 minutes and skipped on
+  every slot, so API calls are not wasted repeating the same failure.
+- The Live Log shows each batch: "Batch 1: asking AI Search for up
+  to 20 websites..." with saved/target progress.

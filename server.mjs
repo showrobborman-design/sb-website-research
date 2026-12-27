@@ -1,4 +1,4 @@
-// SB Website Research v1.9 - local PC app (original code)
+// SB Website Research v1.9.1 - local PC app (original code)
 // Collects public business details from websites the user provides or finds
 // by niche + location. It does not create accounts or Pages and does not
 // auto-fill any external form.
@@ -13,8 +13,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const DATA_FILE = path.join(HERE, 'data.json');
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
-const APP_UA = 'SB-Website-Research/1.9 (local business research tool)';
-const APP_VERSION = '1.9.0';
+const APP_UA = 'SB-Website-Research/1.9.1 (local business research tool)';
+const APP_VERSION = '1.9.1';
 
 const FIELDS = ['businessName','legalName','email','phone','street','city','state','stateFullName','zip','country'];
 const GATE_FIELDS = ['businessName','legalName','email','phone','street','city','state','zip'];
@@ -571,7 +571,8 @@ function rememberModel(model, purpose) {
   rememberedModels[purpose] = model;
   try { fs.writeFileSync(MODEL_PREF_FILE, JSON.stringify({ models: rememberedModels }, null, 2)); } catch { /* non-fatal */ }
 }
-const discoveredCache = new Map(); // key -> {at, models} (memory only, key never written to disk/log)
+const discoveredCache = new Map();
+const overloadedModels = new Map(); // model -> until ms (v1.9.1: a 503 model is skipped on every slot, no wasted calls) // key -> {at, models} (memory only, key never written to disk/log)
 function modelScore(name) {
   const m = name.match(/gemini-(\d+)\.(\d+)/);
   const ver = m ? Number(m[1]) * 10 + Number(m[2]) : 0;
@@ -657,7 +658,14 @@ async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, s
   const remembered = rememberedModels[purpose] || '';
   const discovered = remembered ? [] : await discoverModels(key);
   let chain = [...new Set([remembered, ...(STATIC_MODELS[purpose] || STATIC_MODELS.fill), ...discovered].filter(Boolean))];
-  if (purpose === 'search') chain = chain.filter(m => !/flash-lite/.test(m)); // grounding needs a full flash model
+  // Grounding needs a full flash model; without the search tool the lite
+  // model is allowed (v1.9.1) - it kept working while 3.6-flash was 503.
+  if (purpose === 'search' && body.tools) chain = chain.filter(m => !/flash-lite/.test(m));
+  const notOverloaded = chain.filter(m => (overloadedModels.get(m) || 0) < Date.now());
+  if (!notOverloaded.length && purpose === 'search' && body.tools)
+    return finish({ ok:false, status:503, model: chain[0] || '', tried: [],
+      message:'Search models are overloaded right now - skipped without spending quota, lite model will be used.' });
+  if (notOverloaded.length) chain = notOverloaded;
   if (!chain.length) chain = STATIC_MODELS.search;
   const tried = [];
   let last = { ok:false, status:0, message:'', model:'' };
@@ -682,7 +690,8 @@ async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, s
     const msg = providerMessage(res.status, text, key);
     tried.push(`${model}: HTTP ${res.status}${msg ? ' - ' + msg : ''}`);
     last = { ok:false, status:res.status, model, message:msg, tried, retryAfterSec: retryAfterSec(res, text) };
-    const modelProblem = res.status === 404 ||
+    if (res.status === 503) overloadedModels.set(model, Date.now() + 10 * 60 * 1000);
+    const modelProblem = res.status === 404 || res.status >= 500 ||
       (res.status === 400 && /google_search|grounding|tool|not supported|not found/i.test(msg));
     if (!modelProblem) return finish(last);
     // else: this model is retired/unavailable for this key - try the next one
@@ -1103,10 +1112,10 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
       onStage(`AI Search: using saved result for this search (24h cache) - 0 API calls spent.`);
       return freshCached.slice(0, Math.max(limit, 50));
     }
-    // Cache exhausted for this area: do not spend another call repeating
-    // the same search - the caller expands to the next area instead.
-    onStage(`AI Search: saved result for ${location} is already fully checked - expanding instead of repeating the call.`);
-    return [];
+    // v1.9.1 small batches: saved batch fully checked - ask for the NEXT
+    // small batch (already-checked domains are excluded in the prompt),
+    // so a big target keeps moving instead of stopping.
+    onStage(`AI Search: previous batch for ${location} fully checked - asking for the next small batch...`);
   }
   const keys = normalizeKeys(apiKeys);
   if (!keys.some(Boolean)) {
@@ -1136,11 +1145,11 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
         contents: [{ parts: [{ text: prompt }] }],
         tools: [{ google_search: {} }],
       }, 'search', 90000, slot + 1);
-      if (!r.ok && r.status === 429) {
+      if (!r.ok && (r.status === 429 || r.status >= 500)) {
         // Grounding quota is separate and can be 0 on free keys while the
         // key itself works (Test passes). Retry once without the search
         // tool; every returned website is still fetched and verified.
-        onStage(`API Key slot ${slot + 1}: Google Search grounding quota finished - retrying this key without grounding (websites still verified)...`);
+        onStage(`API Key slot ${slot + 1}: ${r.status >= 500 ? 'search model overloaded (HTTP ' + r.status + ') - retrying this key on the lite model without grounding' : 'Google Search grounding quota finished - retrying this key without grounding'} (websites still verified)...`);
         r = await callGemini(key, { contents: [{ parts: [{ text: prompt }] }] }, 'search', 90000, slot + 1, true);
       }
       if (!r.ok) {
@@ -1190,7 +1199,13 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
           onSkip({ website: c.website, reason: 'Dropped before research - website could not be verified (' + String(e.message || e) + ')' });
         }
       }
-      if (verified.length) { cachePut('search', cacheKey, verified); return verified; }
+      if (verified.length) {
+        const prev = cacheGet('search', cacheKey, 24 * 3600e3) || [];
+        const merged = [...prev];
+        for (const v of verified) if (!merged.some(m => domainKey(m.website) === domainKey(v.website))) merged.push(v);
+        cachePut('search', cacheKey, merged.slice(-500));
+        return verified;
+      }
       failures.push(`API Key ${slot + 1}: websites returned could not be verified (wrong/invented links are dropped)`);
     } catch (e) {
       failures.push(`API Key ${slot + 1}: network problem (${String(e.message || e)}) - check your internet connection`);
@@ -1315,9 +1330,13 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
     for (let round = 0; round < 10000 && job.kept < limit && !job.stopRequested; round++) {
       if (timeLeft() <= 0) { job.stopReason = 'the chosen run time finished'; break; }
       if (job.researched >= maxResearched) { job.stopReason = `stopped after researching ${job.researched} websites (safety cap)`; break; }
-      const batchSize = Math.max(50, Math.min(250, (limit - job.kept) * 5)); // one call brings as many as possible
+      // v1.9.1 (owner: split the work so it never stops): AI Search asks
+      // in small batches of 20 - one failed batch never kills the run,
+      // the next batch continues. Other sources keep big batches.
+      const batchSize = source === 'ai' ? 20 : Math.max(50, Math.min(250, (limit - job.kept) * 5));
       const area = areas[Math.min(areaIdx, areas.length - 1)];
       job.currentArea = area.label;
+      if (source === 'ai') jobLog(job, 'stage', `Batch ${round + 1}: asking AI Search for up to ${batchSize} websites in ${area.label} (saved ${job.kept}/${limit})...`);
       onStage(`Round ${round + 1}: searching ${sourceNames[source]} in ${area.label} - saved ${job.kept}/${limit} so far` +
         (deadline ? ` - run time left ${fmtWait(timeLeft())}` : '') + '...');
       // No source auto-switch (owner's order 2026-12-26): only the
@@ -1701,5 +1720,5 @@ const startupClean = cleanTemp(false);
 if (startupClean.freedBytes > 0)
   console.log(`Temp auto-clean: freed ${(startupClean.freedBytes / 1048576).toFixed(1)} MB of old temp files.`);
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`SB Website Research v1.9 is running: http://127.0.0.1:${PORT}`);
+  console.log(`SB Website Research v1.9.1 is running: http://127.0.0.1:${PORT}`);
 });
