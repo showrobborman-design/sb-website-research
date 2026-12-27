@@ -1,4 +1,4 @@
-// SB Website Research v1.9.1 - local PC app (original code)
+// SB Website Research v1.9.3 - local PC app (original code)
 // Collects public business details from websites the user provides or finds
 // by niche + location. It does not create accounts or Pages and does not
 // auto-fill any external form.
@@ -13,8 +13,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const DATA_FILE = path.join(HERE, 'data.json');
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
-const APP_UA = 'SB-Website-Research/1.9.1 (local business research tool)';
-const APP_VERSION = '1.9.1';
+const APP_UA = 'SB-Website-Research/1.9.3 (local business research tool)';
+const APP_VERSION = '1.9.3';
 
 const FIELDS = ['businessName','legalName','email','phone','street','city','state','stateFullName','zip','country'];
 const GATE_FIELDS = ['businessName','legalName','email','phone','street','city','state','zip'];
@@ -556,7 +556,7 @@ async function flushBatchFill() {
 const MODEL_PREF_FILE = path.join(HERE, 'model-pref.json');
 const STATIC_MODELS = {
   fill: ['gemini-3.5-flash-lite','gemini-flash-lite-latest','gemini-3.6-flash','gemini-flash-latest','gemini-3.5-flash'],
-  search: ['gemini-3.6-flash','gemini-flash-latest','gemini-3.5-flash','gemini-3.5-flash-lite','gemini-flash-lite-latest'],
+  search: ['gemini-3.5-flash-lite','gemini-flash-lite-latest','gemini-3.6-flash','gemini-flash-latest','gemini-3.5-flash'], // v1.9.2 lite first: it is the model that actually works on the owner's keys
   test: ['gemini-3.5-flash-lite','gemini-flash-lite-latest','gemini-3.6-flash','gemini-flash-latest'],
 };
 // Remembered model is PER PURPOSE (v1.8 root-cause fix): a Test success on
@@ -572,7 +572,7 @@ function rememberModel(model, purpose) {
   try { fs.writeFileSync(MODEL_PREF_FILE, JSON.stringify({ models: rememberedModels }, null, 2)); } catch { /* non-fatal */ }
 }
 const discoveredCache = new Map();
-const overloadedModels = new Map(); // model -> until ms (v1.9.1: a 503 model is skipped on every slot, no wasted calls) // key -> {at, models} (memory only, key never written to disk/log)
+const overloadedModels = new Map(); // model -> until ms (v1.9.2: a 503 model is skipped on every slot, no wasted calls) // key -> {at, models} (memory only, key never written to disk/log)
 function modelScore(name) {
   const m = name.match(/gemini-(\d+)\.(\d+)/);
   const ver = m ? Number(m[1]) * 10 + Number(m[2]) : 0;
@@ -640,27 +640,28 @@ function providerMessage(status, text, key) {
 // waste (batch gap-fill, search cache), not by slowing the work.
 let activeAiSlot = 0;
 let aiChain = Promise.resolve();
-async function callGemini(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0, force = false) {
+async function callGemini(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0, force = false, opts = {}) {
   let release;
   const prev = aiChain;
   aiChain = new Promise(r => release = r);
   await prev;
   if (slot) activeAiSlot = slot;
-  try { return await callGeminiInner(key, body, purpose, timeoutMs, slot, force); }
+  try { return await callGeminiInner(key, body, purpose, timeoutMs, slot, force, opts); }
   finally { if (activeAiSlot === slot) activeAiSlot = 0; release(); }
 }
-async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0, force = false) {
+async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, slot = 0, force = false, opts = {}) {
   if (slot && !force && cooldownLeftMs(slot, key) > 0)
     return { ok: false, status: 429, model: '', tried: [], cooldownSkip: true,
       message: 'Slot ' + slot + ' is on cooldown - skipped without spending quota.' };
   recordKeyStart(slot, key);
-  const finish = r => { recordKeyResult(slot, key, r, purpose); return r; };
+  const finish = r => { if (r.ok || !opts.softFail) recordKeyResult(slot, key, r, purpose); return r; }; // v1.9.2 softFail (grounding try): a failed optional try never puts the slot on cooldown/Error
   const remembered = rememberedModels[purpose] || '';
   const discovered = remembered ? [] : await discoverModels(key);
   let chain = [...new Set([remembered, ...(STATIC_MODELS[purpose] || STATIC_MODELS.fill), ...discovered].filter(Boolean))];
   // Grounding needs a full flash model; without the search tool the lite
-  // model is allowed (v1.9.1) - it kept working while 3.6-flash was 503.
+  // model is allowed (v1.9.2) - it kept working while 3.6-flash was 503.
   if (purpose === 'search' && body.tools) chain = chain.filter(m => !/flash-lite/.test(m));
+  if (purpose === 'search' && !body.tools) chain = [...chain.filter(m => /flash-lite/.test(m)), ...chain.filter(m => !/flash-lite/.test(m))]; // v1.9.2 lite first, remembered big model must not jump ahead
   const notOverloaded = chain.filter(m => (overloadedModels.get(m) || 0) < Date.now());
   if (!notOverloaded.length && purpose === 'search' && body.tools)
     return finish({ ok:false, status:503, model: chain[0] || '', tried: [],
@@ -691,7 +692,7 @@ async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, s
     tried.push(`${model}: HTTP ${res.status}${msg ? ' - ' + msg : ''}`);
     last = { ok:false, status:res.status, model, message:msg, tried, retryAfterSec: retryAfterSec(res, text) };
     if (res.status === 503) overloadedModels.set(model, Date.now() + 10 * 60 * 1000);
-    const modelProblem = res.status === 404 || res.status >= 500 ||
+    const modelProblem = res.status === 404 || res.status >= 500 || (res.status === 429 && !body.tools && (purpose === 'search' || purpose === 'fill')) || // v1.9.2 quota is per model: 429 on one model, try the next - lite must be reached
       (res.status === 400 && /google_search|grounding|tool|not supported|not found/i.test(msg));
     if (!modelProblem) return finish(last);
     // else: this model is retired/unavailable for this key - try the next one
@@ -764,6 +765,54 @@ async function testApiKey(key, slot = 0) {
       (r.tried.length > 1 ? ' Models tried: ' + r.tried.join('; ') : '') };
 }
 
+// ---------------- Country filter (v1.9.3) ----------------
+// Owner's PC test 2026-12-27: Country = USA selected, yet Web Search
+// (Free) brought Bangladeshi websites and they were saved. Two causes:
+// DuckDuckGo was asked with no region, and researchSite overwrote the
+// extracted country with the selected one without ever checking the
+// website's own evidence. Now every source is filtered the same way:
+//  1) before research: a .bd domain (or a listing that says Bangladesh)
+//     is skipped when USA is selected, and the reverse for Bangladesh;
+//  2) after research: strong evidence on the page itself (+880 phone,
+//     Bangladesh address, or US state + ZIP) must match the selected
+//     country, otherwise the record is skipped with the reason logged.
+function hostOf(u) {
+  try { return new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u).hostname.replace(/^www\./,'').toLowerCase(); }
+  catch { return ''; }
+}
+function candidateCountryProblem(website, seed, country) {
+  const host = hostOf(website);
+  const seedCountry = String(seed?.country || '');
+  if (country === 'USA') {
+    if (host.endsWith('.bd')) return `Bangladesh website (.bd domain) - you selected USA`;
+    if (/bangladesh/i.test(seedCountry)) return `listing country is Bangladesh - you selected USA`;
+  } else if (country === 'Bangladesh') {
+    if (host.endsWith('.us')) return `USA website (.us domain) - you selected Bangladesh`;
+    if (/united states|^usa?$/i.test(seedCountry)) return `listing country is United States - you selected Bangladesh`;
+  }
+  return '';
+}
+function extractedCountryProblem(details, allText, finalUrl, country) {
+  if (!country) return '';
+  const host = hostOf(finalUrl || '');
+  const phone = String(details.phone || '');
+  const text = String(allText || '');
+  const bdPhone = /\+?880[\s.\-]?\d/.test(phone) || /^0?1[3-9]\d{8}$/.test(phone.replace(/[\s.\-]/g,''));
+  const bdAddress = details.country === 'Bangladesh'
+    || (BD_DISTRICTS.some(d => d.toLowerCase() === String(details.city || '').toLowerCase()) && /bangladesh/i.test(text));
+  const usAddress = (details.country === 'United States' && details.state && /^\d{5}/.test(String(details.zip || '')))
+    || (!!details.state && /^\d{5}(-\d{4})?$/.test(String(details.zip || '')) && !bdPhone);
+  if (country === 'USA') {
+    if (host.endsWith('.bd')) return 'Bangladesh website (.bd domain)';
+    if (bdPhone) return 'Bangladesh phone number (+880) on the website';
+    if (bdAddress && !usAddress) return 'address on the website is in Bangladesh';
+  } else if (country === 'Bangladesh') {
+    if (host.endsWith('.us')) return 'USA website (.us domain)';
+    if (usAddress && !bdPhone && !bdAddress) return 'address on the website is in the United States';
+  }
+  return '';
+}
+
 async function researchSite(rawUrl, apiKeys, seed = {}) {
   let url = String(rawUrl).trim();
   if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
@@ -788,9 +837,11 @@ async function researchSite(rawUrl, apiKeys, seed = {}) {
   for (const f of ['businessName','phone','street','city','state','zip','country']) {
     if (!details[f] && seed[f]) details[f] = seed[f];
   }
-  if (seed.country && !details.country) details.country = seed.country === 'USA' ? 'United States' : seed.country;
   const ai = await aiFill(details, allText, apiKeys, seed.aiFillMaxMissing ?? 99);
-  if (seed.country) details.country = seed.country === 'USA' ? 'United States' : seed.country;
+  // v1.9.3: check the website's own country evidence BEFORE stamping the
+  // selected country on it. A mismatch is reported, never saved over.
+  const countryProblem = extractedCountryProblem(details, allText, home.finalUrl, seed.country);
+  if (seed.country && !countryProblem) details.country = seed.country === 'USA' ? 'United States' : seed.country;
   if (details.legalName && isGenericLegalName(details.legalName)) details.legalName = '';
   details.stateFullName = stateFullNameFor(details.state, details.country);
   const missing = FIELDS.filter(f => !details[f]);
@@ -799,7 +850,7 @@ async function researchSite(rawUrl, apiKeys, seed = {}) {
     foundCount: FIELDS.length - missing.length, totalFields: FIELDS.length, missing,
     pagesRead: pagesRead.length, ms: Date.now() - started, at: new Date().toISOString(),
     aiSlotUsed: ai.slotUsed, aiAttempts: ai.attempts,
-    source: seed.source || '', niche: seed.niche || '', searchLocation: seed.searchLocation || '', searchCountry: seed.country || '', complete: gateFieldsFor(seed.country).every(f => details[f]),
+    source: seed.source || '', niche: seed.niche || '', searchLocation: seed.searchLocation || '', searchCountry: seed.country || '', countryProblem, complete: !countryProblem && gateFieldsFor(seed.country).every(f => details[f]),
   };
 }
 function domainKey(u) {
@@ -946,7 +997,7 @@ async function findGoogle(niche, location, limit, googleKey, onStage, country = 
     pages++;
     const url = pageToken
       ? `${base}/textsearch/json?pagetoken=${encodeURIComponent(pageToken)}&key=${encodeURIComponent(googleKey)}`
-      : `${base}/textsearch/json?query=${encodeURIComponent(`${niche} in ${location}, ${country}`)}&key=${encodeURIComponent(googleKey)}`;
+      : `${base}/textsearch/json?query=${encodeURIComponent(`${niche} in ${location}, ${country}`)}&region=${country === 'Bangladesh' ? 'bd' : 'us'}&key=${encodeURIComponent(googleKey)}`;
     const data = await googleJson(url);
     onStage(`Google Places page ${pages}: ${(data.results || []).length} places`);
     for (const place of data.results || []) {
@@ -1000,9 +1051,14 @@ function candidateFromUrl(raw, title) {
     return { website: u.href, seed: { businessName: '' }, title: title || '' };
   } catch { return null; }
 }
-async function searchDuckDuckGo(query) {
-  const res = await fetchWithTimeout((process.env.SBWR_DDG_URL || 'https://html.duckduckgo.com/html/?q=') + encodeURIComponent(query), {
-    headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+async function searchDuckDuckGo(query, country = 'USA') {
+  // v1.9.3: ask DuckDuckGo for the selected country's region (kl=us-en /
+  // kl=bd-en). Without it, a PC in Bangladesh got Bangladeshi results
+  // even when USA was selected.
+  const kl = country === 'Bangladesh' ? 'bd-en' : 'us-en';
+  const base = process.env.SBWR_DDG_URL || `https://html.duckduckgo.com/html/?kl=${kl}&q=`;
+  const res = await fetchWithTimeout(base + encodeURIComponent(query), {
+    headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': country === 'Bangladesh' ? 'en-BD,en;q=0.9' : 'en-US,en;q=0.9' },
   }, 25000);
   if (!res.ok) throw new Error(`DuckDuckGo HTTP ${res.status}`);
   const html = await res.text();
@@ -1024,7 +1080,7 @@ async function searchBing(query, first = 1, country = 'USA') {
   const url = process.env.SBWR_BING_URL ? process.env.SBWR_BING_URL + encodeURIComponent(query) + '&first=' + first
     : `https://www.bing.com/search?mkt=en-${cc}&cc=${cc}&count=20&first=` + first + '&q=' + encodeURIComponent(query);
   const res = await fetchWithTimeout(url, {
-    headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+    headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': country === 'Bangladesh' ? 'en-BD,en;q=0.9' : 'en-US,en;q=0.9' },
   }, 25000);
   if (!res.ok) throw new Error(`Bing HTTP ${res.status}`);
   const html = await res.text();
@@ -1068,7 +1124,7 @@ async function findWebSearch(niche, location, limit, onStage, country = 'USA', r
     if (found.length >= limit || emptyQueries >= 4) break;
     const beforeCount = found.length;
     let results = [];
-    try { results = await searchDuckDuckGo(query); }
+    try { results = await searchDuckDuckGo(query, country); }
     catch (e) { errors.push(String(e.message || e)); }
     if (!results.length) {
       try { results = await searchBing(query, 1 + round * 20, country); }
@@ -1079,7 +1135,7 @@ async function findWebSearch(niche, location, limit, onStage, country = 'USA', r
       catch { /* extra pages are a bonus */ }
     }
     for (const c of results) {
-      const domain = new URL(c.website).hostname.replace(/^www\./,'').toLowerCase();
+      const domain = domainKey(c.website); // v1.9.2 same dedupe key as everywhere else
       if (seenDomains.has(domain)) continue;
       seenDomains.add(domain);
       found.push(c);
@@ -1112,7 +1168,7 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
       onStage(`AI Search: using saved result for this search (24h cache) - 0 API calls spent.`);
       return freshCached.slice(0, Math.max(limit, 50));
     }
-    // v1.9.1 small batches: saved batch fully checked - ask for the NEXT
+    // v1.9.2 small batches: saved batch fully checked - ask for the NEXT
     // small batch (already-checked domains are excluded in the prompt),
     // so a big target keeps moving instead of stopping.
     onStage(`AI Search: previous batch for ${location} fully checked - asking for the next small batch...`);
@@ -1125,6 +1181,7 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
     `Use Google Search to verify each one. Return as many as you can, up to ${limit}, in this one reply. Return ONLY a JSON array, no other text, in this shape: ` +
     `[{"businessName":"...","website":"https://..."}]. ` +
     `Only official business websites - no Yelp, TripAdvisor, Facebook, Instagram, directories or delivery sites. ` +
+    `Only businesses physically located in ${country} - no other country. ` +
     `Never invent a website address; if unsure, leave the business out.` +
     (excludeDomains.length ? ` Do NOT return these already-checked domains: ${excludeDomains.slice(-120).join(', ')}.` : '');
   const failures = [];
@@ -1144,7 +1201,7 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
       let r = await callGemini(key, {
         contents: [{ parts: [{ text: prompt }] }],
         tools: [{ google_search: {} }],
-      }, 'search', 90000, slot + 1);
+      }, 'search', 90000, slot + 1, false, { softFail: true }); // grounding is an optional try only
       if (!r.ok && (r.status === 429 || r.status >= 500)) {
         // Grounding quota is separate and can be 0 on free keys while the
         // key itself works (Test passes). Retry once without the search
@@ -1188,7 +1245,7 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
           if (item.website) onSkip({ website: String(item.website), reason: 'Dropped before research - directory/social or invalid website' });
           continue;
         }
-        const domain = new URL(c.website).hostname.replace(/^www\./,'').toLowerCase();
+        const domain = domainKey(c.website); // v1.9.2 same dedupe key as everywhere else
         if (seenDomains.has(domain)) continue;
         seenDomains.add(domain);
         try {
@@ -1211,9 +1268,12 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
       failures.push(`API Key ${slot + 1}: network problem (${String(e.message || e)}) - check your internet connection`);
     }
   }
+  const limitFails = failures.filter(f => /429|limit finished/i.test(f)).length;
+  const sharedHint = limitFails >= 2 ? ' Hint: several slots hit the limit at the same time. If these keys were created in the same Google project, they share one quota - one finished means all finished. Create keys in separate projects/accounts for separate quota.' : '';
+  if (sharedHint) onStage('Note:' + sharedHint);
   const waits = keys.map((k, i) => k ? cooldownLeftMs(i + 1, k) : 0).filter(w => w > 0);
   const retryNote = waits.length ? ` Earliest retry: in ${fmtWait(Math.min(...waits))} (when the first cooldown ends).` : '';
-  throw new Error('AI Search could not collect websites. Reason: ' + failures.join(' | ') + '.' + retryNote +
+  throw new Error('AI Search could not collect websites. Reason: ' + failures.join(' | ') + '.' + sharedHint + retryNote +
     ' What to do: look at the red status under each API Key in AI Settings, press Test to re-check a key, add another key in an empty slot, or choose Web Search (Free) - it needs no key.');
 }
 
@@ -1330,10 +1390,10 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
     for (let round = 0; round < 10000 && job.kept < limit && !job.stopRequested; round++) {
       if (timeLeft() <= 0) { job.stopReason = 'the chosen run time finished'; break; }
       if (job.researched >= maxResearched) { job.stopReason = `stopped after researching ${job.researched} websites (safety cap)`; break; }
-      // v1.9.1 (owner: split the work so it never stops): AI Search asks
-      // in small batches of 20 - one failed batch never kills the run,
+      // v1.9.2 (owner: split the work so it never stops): AI Search asks
+      // in small batches of 10 - one failed batch never kills the run,
       // the next batch continues. Other sources keep big batches.
-      const batchSize = source === 'ai' ? 20 : Math.max(50, Math.min(250, (limit - job.kept) * 5));
+      const batchSize = source === 'ai' ? 10 : Math.max(50, Math.min(250, (limit - job.kept) * 5));
       const area = areas[Math.min(areaIdx, areas.length - 1)];
       job.currentArea = area.label;
       if (source === 'ai') jobLog(job, 'stage', `Batch ${round + 1}: asking AI Search for up to ${batchSize} websites in ${area.label} (saved ${job.kept}/${limit})...`);
@@ -1358,10 +1418,21 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
           for (const c of candidates || []) {
             const key = domainKey(c.website);
             if (seen.has(key)) continue;
+            seen.add(key); seenThisRun.push(key);
+            // v1.9.3 country filter, same for every source: a website
+            // from the other country is skipped before research, with
+            // the reason in the live log.
+            const problem = candidateCountryProblem(c.website, c.seed, country);
+            if (problem) {
+              job.skipped++;
+              const reason = 'Wrong country - ' + problem;
+              job.skipReasons.push({ website: c.website, reason });
+              jobLog(job, 'skip', `Skipped ${key} - ${reason} (saved ${job.kept}/${limit}, skipped ${job.skipped})`);
+              continue;
+            }
             fresh.push(c);
           }
           if (fresh.length) {
-            for (const c of fresh) { seen.add(domainKey(c.website)); seenThisRun.push(domainKey(c.website)); }
             roundSource = src;
             if (src !== source) jobLog(job, 'fallback',
               `Source switch: now searching with ${sourceNames[src]} in ${area.label} (saved ${job.kept}/${limit}, target not full yet - search continues).`);
@@ -1382,7 +1453,14 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
         }
       }
       if (!candidates && !fresh.length && sourceErrors.length === order.length) {
-        job.stopReason = 'all sources failed: ' + sourceErrors.join(' | '); break;
+        // v1.9.2: one failed batch never ends the run - move to the next
+        // area and keep going. Only when every area failed do we stop.
+        if (areaIdx < areas.length - 1 && !job.stopRequested) {
+          areaIdx++; exhaustedRounds = 0;
+          jobLog(job, 'area', `Batch failed in ${area.label} - moving to the next area: ${areas[areaIdx].label}. Saved ${job.kept}/${limit} so far, search continues.`);
+          continue;
+        }
+        job.stopReason = 'all areas failed: ' + sourceErrors.join(' | '); break;
       }
       job.found += fresh.length;
       if (fresh.length) jobLog(job, 'stage', `Found ${fresh.length} new websites in ${area.label} - checking them now (saved ${job.kept}/${limit}, skipped ${job.skipped}).`);
@@ -1419,7 +1497,14 @@ async function runFindJob(job, { niche, location, country = 'USA', limit, source
                 source: sourceNames[roundSource] || roundSource, niche, searchLocation: area.query, country });
             job.researched++;
             const missingGate = gateFieldsFor(country).filter(f => !row[f]);
-            if (missingGate.length) {
+            if (row.countryProblem) {
+              // v1.9.3: the website's own address/phone is in the other
+              // country - never save it under the selected country.
+              job.skipped++;
+              const reason = `Wrong country - ${row.countryProblem} (you selected ${country})`;
+              job.skipReasons.push({ website: c.website, reason });
+              jobLog(job, 'skip', `Skipped ${domainKey(c.website)} - ${reason} (saved ${job.kept}/${limit}, skipped ${job.skipped})`);
+            } else if (missingGate.length) {
               job.skipped++;
               const reason = 'Incomplete - missing ' + missingGate.map(f => FIELD_LABELS[f]).join(', ');
               job.skipReasons.push({ website: c.website, reason });
@@ -1610,9 +1695,9 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const key = String(body.key || '').trim();
       if (!key) return sendJson(res, 400, { ok: false, message: 'No API Key in this slot. Paste a key first, then press Test.' });
-      const slot = Math.min(5, Math.max(1, Number(body.slot) || 1));
+      const slot = Math.min(10, Math.max(1, Number(body.slot) || 1)); // v1.9.2 all 10 slots
       const result = await testApiKey(key, slot);
-      const arr = [0,1,2,3,4].map(i => i === slot - 1 ? key : '');
+      const arr = Array.from({length:10}, (_,i) => i === slot - 1 ? key : ''); // v1.9.2 all 10 slots
       return sendJson(res, 200, { ...result, slotStatus: keyStatuses(arr)[slot - 1] });
     }
 
@@ -1720,5 +1805,5 @@ const startupClean = cleanTemp(false);
 if (startupClean.freedBytes > 0)
   console.log(`Temp auto-clean: freed ${(startupClean.freedBytes / 1048576).toFixed(1)} MB of old temp files.`);
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`SB Website Research v1.9.1 is running: http://127.0.0.1:${PORT}`);
+  console.log(`SB Website Research v1.9.3 is running: http://127.0.0.1:${PORT}`);
 });

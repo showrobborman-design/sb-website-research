@@ -1,4 +1,4 @@
-SB Website Research v1.9.1 - How to use
+SB Website Research v1.9.3 - How to use
 ======================================
 
 HOW IT WORKS / WHAT YOU NEED
@@ -279,3 +279,38 @@ WHAT IS NEW IN v1.9.1
   every slot, so API calls are not wasted repeating the same failure.
 - The Live Log shows each batch: "Batch 1: asking AI Search for up
   to 20 websites..." with saved/target progress.
+
+
+WHAT IS NEW IN v1.9.2
+--------------------
+- Root-cause fix: the lite model is now the FIRST choice for AI
+  Search (it is the model that actually works on free keys). Before,
+  a big-model limit stopped the slot before the lite model was ever
+  tried, so even a target of 20 failed.
+- Google Search grounding is only an optional first try. If its
+  quota is finished, the same key continues on the lite model and
+  the slot is NOT put on cooldown or shown as Error.
+- If one model hits its limit (HTTP 429), the next model in the
+  chain is tried automatically.
+- AI Search batches are now 10 websites. One failed batch moves to
+  the next area and keeps going - the run does not stop.
+- Test button fixed for slots 6-10.
+- If several slots hit the limit at the same time, the Live Log
+  explains: keys created in the same Google project share one
+  quota. Create keys in separate projects for separate quota.
+
+
+WHAT IS NEW IN v1.9.3
+--------------------
+- Country filter fixed. Before, selecting USA could still bring
+  Bangladeshi websites (Web Search asked DuckDuckGo with no region,
+  and the selected country was stamped on every record without
+  checking). Now:
+  - Web Search asks DuckDuckGo/Bing for the selected country's
+    region, and Google Places gets the region too.
+  - A .bd website is skipped when USA is selected (and a .us
+    website when Bangladesh is selected), for every source.
+  - After research, the website's own address/phone must match the
+    selected country (+880 / Bangladesh address, or US state + ZIP).
+    A mismatch is skipped and the Live Log says "Wrong country"
+    with the reason. It is never saved under the wrong country.
