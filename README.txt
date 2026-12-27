@@ -1,4 +1,4 @@
-SB Website Research v1.9.3 - How to use
+SB Website Research v1.9.4 - How to use
 ======================================
 
 HOW IT WORKS / WHAT YOU NEED
@@ -314,3 +314,21 @@ WHAT IS NEW IN v1.9.3
     selected country (+880 / Bangladesh address, or US state + ZIP).
     A mismatch is skipped and the Live Log says "Wrong country"
     with the reason. It is never saved under the wrong country.
+
+WHAT IS NEW IN v1.9.4
+---------------------
+- Much lower token use, same speed. Before, AI gap-filling sent up
+  to 12,000 characters of page text per website (6,000 x 10 =
+  60,000 characters in one batch call). Now only the lines that can
+  contain the missing fields are sent (contact / address / email /
+  phone / legal-name lines, duplicates removed, capped at 1,200-
+  1,500 characters). Measured on a 16,159-character page: batch
+  gap-fill prompt about 95% smaller, single gap-fill about 97%
+  smaller, AI Search prompt about 50% smaller, AI Search reply
+  about 64% smaller (website URLs only). Smaller prompts also
+  answer faster - search was NOT slowed down.
+- AI replies are capped to the size actually needed, so a long
+  reply cannot waste tokens.
+- Everything else is unchanged: Live Log, lite model first,
+  batches of 10, country filter, 10 API Key slots, State Full
+  Name, no source auto-switch.

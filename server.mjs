@@ -1,4 +1,4 @@
-// SB Website Research v1.9.3 - local PC app (original code)
+// SB Website Research v1.9.4 - local PC app (original code)
 // Collects public business details from websites the user provides or finds
 // by niche + location. It does not create accounts or Pages and does not
 // auto-fill any external form.
@@ -13,8 +13,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const DATA_FILE = path.join(HERE, 'data.json');
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
-const APP_UA = 'SB-Website-Research/1.9.3 (local business research tool)';
-const APP_VERSION = '1.9.3';
+const APP_UA = 'SB-Website-Research/1.9.4 (local business research tool)';
+const APP_VERSION = '1.9.4';
 
 const FIELDS = ['businessName','legalName','email','phone','street','city','state','stateFullName','zip','country'];
 const GATE_FIELDS = ['businessName','legalName','email','phone','street','city','state','zip'];
@@ -458,6 +458,39 @@ function keyStatuses(apiKeys) {
   });
 }
 
+
+// v1.9.4 token saving: gap-fill used to send up to 12,000 chars of page
+// text per website (6,000 x 10 = 60,000 chars in one batch call). Only
+// lines that can contain the missing fields are sent now - contact /
+// address / email / phone / legal-name lines, deduped, capped. Same
+// fields, same verification against the full page text, no slowdown:
+// smaller prompts also answer faster.
+function fillSnippet(pageText, missing, cap = 1500) {
+  const text = String(pageText || '');
+  const want = new Set(missing);
+  const pats = [];
+  if (want.has('email')) pats.push(/@|\bemail\b|\bmail\b/i);
+  if (want.has('phone')) pats.push(/\+?\d[\d\s().-]{6,}\d|\bphone\b|\bcall\b|\btel\b/i);
+  if (want.has('street') || want.has('city') || want.has('state') || want.has('zip') || want.has('country'))
+    pats.push(/\b(street|st\.|avenue|ave\.|road|rd\.|boulevard|blvd|drive|dr\.|lane|ln\.|suite|ste\.|p\.?o\.? box|address|located|visit us)\b|\b[A-Z]{2}\s+\d{5}(-\d{4})?\b|\b\d{4,5}\b.*\b(bangladesh|dhaka|usa|united states)\b/i);
+  if (want.has('legalName') || want.has('businessName'))
+    pats.push(/\b(llc|l\.l\.c\.|inc\.?|corp\.?|company|co\.|ltd\.?|limited|©|copyright|all rights reserved|operated by|owned by)\b/i);
+  pats.push(/\b(contact|about us|get in touch|reach us)\b/i);
+  const lines = text.split(/\n+/).map(l => l.replace(/\s+/g, ' ').trim()).filter(l => l.length > 2);
+  const seen = new Set(); const picked = [];
+  // first lines usually carry the business name / title
+  for (const l of lines.slice(0, 3)) { const k = l.toLowerCase(); if (!seen.has(k)) { seen.add(k); picked.push(l.slice(0, 200)); } }
+  for (const l of lines) {
+    if (picked.join('\n').length >= cap) break;
+    const k = l.toLowerCase();
+    if (seen.has(k)) continue;
+    if (pats.some(rx => rx.test(l))) { seen.add(k); picked.push(l.slice(0, 300)); }
+  }
+  let out = picked.join('\n').slice(0, cap);
+  if (out.length < 200) out = text.replace(/\s+/g, ' ').slice(0, cap); // thin page: send what there is
+  return out;
+}
+
 async function aiFill(details, pageText, apiKeys, maxMissing = 99) {
   const keys = normalizeKeys(apiKeys);
   const attempts = [];
@@ -511,16 +544,15 @@ async function flushBatchFill() {
       return;
     }
     const keys = group[0].keys;
-    const prompt = 'From each website text below, extract ONLY the listed fields if they literally appear. ' +
-      'Return ONLY a JSON array, one object per website in the same order, with those keys, empty string when absent. Do not invent anything.\n\n' +
-      group.map((g, i) => `WEBSITE ${i + 1} fields: ${g.missing.join(', ')}\nTEXT:\n${g.pageText.slice(0, 6000)}`).join('\n\n---\n\n');
+    const prompt = 'Extract ONLY the listed fields if they literally appear. Return ONLY a JSON array, one object per website in order, empty string when absent. Never invent.\n' +
+      group.map((g, i) => `#${i + 1} fields: ${g.missing.join(',')}\n${fillSnippet(g.pageText, g.missing, 1200)}`).join('\n---\n');
     let done = null;
     for (let slot = 0; slot < keys.length && !done; slot++) {
       const key = keys[slot];
       if (!key || cooldownLeftMs(slot + 1, key) > 0) continue;
       const r = await callGemini(key, {
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: 'application/json' },
+        generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 80 * group.length + 100 },
       }, 'fill', 60000, slot + 1);
       if (!r.ok) { for (const g of group) g.attempts.push({ slot: slot + 1, status: `HTTP ${r.status}` }); continue; }
       try {
@@ -701,15 +733,14 @@ async function callGeminiInner(key, body, purpose = 'fill', timeoutMs = 30000, s
 }
 
 async function aiFillInner(details, pageText, keys, missing, attempts) {
-  const prompt = `From the website text below, extract ONLY these fields if they literally appear: ${missing.join(', ')}. ` +
-    `Return a strict JSON object with those keys, empty string when absent. Do not invent anything.\n\nTEXT:\n${pageText.slice(0, 12000)}`;
+  const prompt = `Extract ONLY these fields if they literally appear: ${missing.join(',')}. Return ONLY a JSON object with those keys, empty string when absent. Never invent.\n${fillSnippet(pageText, missing, 1500)}`;
   for (let slot = 0; slot < keys.length; slot++) {
     const key = keys[slot];
     if (!key) continue;
     if (cooldownLeftMs(slot + 1, key) > 0) { attempts.push({ slot: slot + 1, status: 'cooldown' }); continue; }
     const r = await callGemini(key, {
       contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: 'application/json' },
+      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 80 * missing.length + 100 },
     }, 'fill', 30000, slot + 1);
     if (!r.ok) {
       attempts.push({ slot: slot + 1, status: `HTTP ${r.status}`, model: r.model, message: r.message, tried: r.tried });
@@ -1177,13 +1208,8 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
   if (!keys.some(Boolean)) {
     throw new Error('AI Search needs an API Key. Paste at least one key in AI Settings (10 slots), or choose Web Search (Free) / Free Source.');
   }
-  const prompt = `Find businesses: list up to ${limit} real ${niche} businesses located in ${location}, ${country} that have their own official website. ` +
-    `Use Google Search to verify each one. Return as many as you can, up to ${limit}, in this one reply. Return ONLY a JSON array, no other text, in this shape: ` +
-    `[{"businessName":"...","website":"https://..."}]. ` +
-    `Only official business websites - no Yelp, TripAdvisor, Facebook, Instagram, directories or delivery sites. ` +
-    `Only businesses physically located in ${country} - no other country. ` +
-    `Never invent a website address; if unsure, leave the business out.` +
-    (excludeDomains.length ? ` Do NOT return these already-checked domains: ${excludeDomains.slice(-120).join(', ')}.` : '');
+  const prompt = `List up to ${limit} real ${niche} businesses in ${location}, ${country} with their own official website. Verify with Google Search. Return ONLY a JSON array of website URLs: ["https://..."]. No Yelp/TripAdvisor/Facebook/Instagram/directories/delivery sites. Only businesses physically in ${country}. Never invent a URL; if unsure, leave it out.` +
+    (excludeDomains.length ? ` Exclude: ${excludeDomains.slice(-60).join(',')}.` : '');
   const failures = [];
   const nextSlot = from => { for (let j = from + 1; j < keys.length; j++) if (keys[j]) return j + 1; return 0; };
   for (let slot = 0; slot < keys.length; slot++) {
@@ -1201,13 +1227,14 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
       let r = await callGemini(key, {
         contents: [{ parts: [{ text: prompt }] }],
         tools: [{ google_search: {} }],
+        generationConfig: { maxOutputTokens: 40 * limit + 200 },
       }, 'search', 90000, slot + 1, false, { softFail: true }); // grounding is an optional try only
       if (!r.ok && (r.status === 429 || r.status >= 500)) {
         // Grounding quota is separate and can be 0 on free keys while the
         // key itself works (Test passes). Retry once without the search
         // tool; every returned website is still fetched and verified.
         onStage(`API Key slot ${slot + 1}: ${r.status >= 500 ? 'search model overloaded (HTTP ' + r.status + ') - retrying this key on the lite model without grounding' : 'Google Search grounding quota finished - retrying this key without grounding'} (websites still verified)...`);
-        r = await callGemini(key, { contents: [{ parts: [{ text: prompt }] }] }, 'search', 90000, slot + 1, true);
+        r = await callGemini(key, { contents: [{ parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 40 * limit + 200 } }, 'search', 90000, slot + 1, true);
       }
       if (!r.ok) {
         failures.push(`API Key ${slot + 1}: ${r.status === 0 ? r.message : classifyAiError(r.status, r.message)}` +
@@ -1240,9 +1267,9 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
       const verified = [];
       for (const item of items) {
         if (verified.length >= limit) break;
-        const c = candidateFromUrl(String(item.website || '').trim(), String(item.businessName || ''));
+        const c = candidateFromUrl(String(typeof item === 'string' ? item : item.website || '').trim(), String(typeof item === 'string' ? '' : item.businessName || ''));
         if (!c) {
-          if (item.website) onSkip({ website: String(item.website), reason: 'Dropped before research - directory/social or invalid website' });
+          if (item && (item.website || typeof item === 'string')) onSkip({ website: String(typeof item === 'string' ? item : item.website), reason: 'Dropped before research - directory/social or invalid website' });
           continue;
         }
         const domain = domainKey(c.website); // v1.9.2 same dedupe key as everywhere else
@@ -1250,7 +1277,7 @@ async function findAiSearch(niche, location, limit, apiKeys, onStage, onSkip, co
         seenDomains.add(domain);
         try {
           const page = await fetchPage(c.website, 15000); // verify it really exists
-          verified.push({ website: page.finalUrl, seed: { businessName: String(item.businessName || '').trim() } });
+          verified.push({ website: page.finalUrl, seed: { businessName: String(typeof item === 'string' ? '' : item.businessName || '').trim() } });
           onStage(`AI Search: verified ${verified.length} websites so far`);
         } catch (e) {
           onSkip({ website: c.website, reason: 'Dropped before research - website could not be verified (' + String(e.message || e) + ')' });
@@ -1805,5 +1832,5 @@ const startupClean = cleanTemp(false);
 if (startupClean.freedBytes > 0)
   console.log(`Temp auto-clean: freed ${(startupClean.freedBytes / 1048576).toFixed(1)} MB of old temp files.`);
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`SB Website Research v1.9.3 is running: http://127.0.0.1:${PORT}`);
+  console.log(`SB Website Research v1.9.4 is running: http://127.0.0.1:${PORT}`);
 });

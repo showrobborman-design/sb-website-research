@@ -1,14 +1,5 @@
 data.json
-.shared-api-keys.json
-backup-*/
-*.zip
-!SB-Website-Research.zip
-.update-tmp/
-.update.zip
-tmp/
-temp/
-.cache/
-*.log
-model-pref.json
 key-usage.json
-ai-cache.json
+model-pref.json
+cache*
+*.log
